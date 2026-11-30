@@ -51,10 +51,6 @@ export function BoardAssigneeFilter({
   }, [overflowOpen, pickerQuery, sortedNames, overflow]);
 
   useEffect(() => {
-    if (!overflowOpen) setPickerQuery('');
-  }, [overflowOpen]);
-
-  useEffect(() => {
     function onDocMouseDown(e: MouseEvent) {
       const el = wrapRef.current;
       if (!el || !overflowOpen) return;
@@ -135,7 +131,11 @@ export function BoardAssigneeFilter({
             aria-expanded={overflowOpen}
             aria-haspopup="listbox"
             title={`${overflowCount} more assignees`}
-            onClick={() => setOverflowOpen((o) => !o)}
+            onClick={() => {
+              // Each time the picker opens, its search starts empty.
+              if (!overflowOpen) setPickerQuery('');
+              setOverflowOpen(!overflowOpen);
+            }}
           >
             +{overflowCount}
           </button>

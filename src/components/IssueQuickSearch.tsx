@@ -140,11 +140,6 @@ export function IssueQuickSearch() {
     [results, visibleRemote],
   );
 
-  useEffect(() => {
-    setActiveIndex(0);
-    setVisibleCount(INITIAL_VISIBLE);
-  }, [query]);
-
   // Debounced cross-space + comment full-text search (backend `/api/search`).
   // Every state update happens inside the timeout callback (an async boundary),
   // never synchronously in the effect body, to avoid cascading renders.
@@ -202,9 +197,17 @@ export function IssueQuickSearch() {
     return () => document.removeEventListener('mousedown', onClickOutside);
   }, [open]);
 
+  // A new query starts at the top of a fresh, short list.
+  function changeQuery(next: string) {
+    setQuery(next);
+    setActiveIndex(0);
+    setVisibleCount(INITIAL_VISIBLE);
+  }
+
   const resetAndClose = useCallback(() => {
     setOpen(false);
     setQuery('');
+    setActiveIndex(0);
     setVisibleCount(INITIAL_VISIBLE);
     inputRef.current?.blur();
   }, []);
@@ -249,7 +252,7 @@ export function IssueQuickSearch() {
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key === 'Escape') {
-      if (query) setQuery('');
+      if (query) changeQuery('');
       else setOpen(false);
       inputRef.current?.blur();
       return;
@@ -281,7 +284,7 @@ export function IssueQuickSearch() {
         aria-label="Search issues and comments"
         value={query}
         onChange={(e) => {
-          setQuery(e.target.value);
+          changeQuery(e.target.value);
           setOpen(true);
         }}
         onFocus={() => setOpen(true)}

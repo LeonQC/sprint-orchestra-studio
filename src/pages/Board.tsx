@@ -278,7 +278,7 @@ export function Board() {
     [tickets, activeSprint],
   );
   const fullTicketsByStatus = useMemo(() => groupTicketsByBoardColumn(boardTickets), [boardTickets]);
-  const [assigneeFilter, setAssigneeFilter] = useState<string[]>([]);
+  const [pickedAssignees, setAssigneeFilter] = useState<string[]>([]);
   const [boardSearch, setBoardSearch] = useState('');
   const [issueFilters, setIssueFilters] = useState<IssueFilters>(EMPTY_ISSUE_FILTERS);
   const [completeSprintOpen, setCompleteSprintOpen] = useState(false);
@@ -289,18 +289,21 @@ export function Board() {
       }),
     [boardTickets, currentSpace],
   );
-  useEffect(() => {
+  // A different active sprint starts with no filters (set during render, React's pattern for
+  // resetting state when a value changes, instead of an effect that renders twice).
+  const [filtersSprintId, setFiltersSprintId] = useState(activeSprint?.id);
+  if (filtersSprintId !== activeSprint?.id) {
+    setFiltersSprintId(activeSprint?.id);
     setAssigneeFilter([]);
     setIssueFilters(EMPTY_ISSUE_FILTERS);
-  }, [activeSprint?.id]);
-  useEffect(() => {
-    setAssigneeFilter((prev) => {
-      const next = prev.filter(
-        (f) => f === BOARD_ASSIGNEE_FILTER_UNASSIGNED || boardAssigneeNames.sortedNames.includes(f),
-      );
-      return next.length === prev.length ? prev : next;
-    });
-  }, [boardAssigneeNames.sortedNames]);
+  }
+  // A picked assignee who is no longer on the board stops filtering.
+  const assigneeFilter = useMemo(
+    () => pickedAssignees.filter(
+      (f) => f === BOARD_ASSIGNEE_FILTER_UNASSIGNED || boardAssigneeNames.sortedNames.includes(f),
+    ),
+    [pickedAssignees, boardAssigneeNames.sortedNames],
+  );
   const filteredBoardTickets = useMemo(() => {
     const byAssignee = boardTickets.filter((t) => ticketMatchesAssigneeFilter(t, assigneeFilter));
     const useFilters = hasActiveIssueFilters(issueFilters);
@@ -387,9 +390,10 @@ export function Board() {
   const [epicProgressExpanded, setEpicProgressExpanded] = useState(true);
   const [viewSettingsOpen, setViewSettingsOpen] = useState(false);
   const [attentionTab, setAttentionTab] = useState<InsightAttentionTab>('all');
-  const [attentionPage, setAttentionPage] = useState(0);
+  const [pickedAttentionPage, setAttentionPage] = useState(0);
   const [attentionHistories, setAttentionHistories] = useState<Record<string, IssueHistoryDto[] | null>>({});
-  const [stuckAnalysisLoading, setStuckAnalysisLoading] = useState(false);
+  // The history request whose results are shown; loading = the current request isn't it yet.
+  const [loadedHistoryRequest, setLoadedHistoryRequest] = useState<string | null>(null);
   // Status changes are optimistic, so `historyRequestKey` can fire once before
   // the backend has committed the matching history row. Bump this only after a
   // successful save to guarantee a second, authoritative history refresh.
@@ -424,21 +428,23 @@ export function Board() {
     .map((ticket) => `${ticket.id}:${ticket.dbId}:${ticket.status}:${ticket.updatedAt ?? ''}`)
     .sort()
     .join('|');
+  const historyRequest = `${historyRequestKey}#${insightsHistoryRefreshVersion}`;
+  const stuckAnalysisLoading = sprintInsightsOpen && loadedHistoryRequest !== historyRequest;
   useEffect(() => {
     if (!sprintInsightsOpen) return;
-    const issuesWithHistory = tickets.filter((ticket) => ticket.dbId != null);
-    if (issuesWithHistory.length === 0) {
-      setAttentionHistories({});
-      setStuckAnalysisLoading(false);
-      return;
-    }
+    // Read the issues from historyRequestKey ("key:dbId:status:updatedAt|..."), not from `tickets`:
+    // `tickets` is a new array after every edit, and this must re-fetch only when the key changes.
+    const issuesWithHistory = historyRequestKey.split('|').filter(Boolean).map((entry) => {
+      const [id, dbId] = entry.split(':');
+      return { id, dbId: Number(dbId) };
+    });
 
+    // With no issues, Promise.all([]) resolves right away and the histories become {}.
     let cancelled = false;
-    setStuckAnalysisLoading(true);
     void Promise.all(
       issuesWithHistory.map(async (ticket) => {
         try {
-          const history = await historyApi.getByIssue(ticket.dbId!);
+          const history = await historyApi.getByIssue(ticket.dbId);
           return [ticket.id, history] as const;
         } catch {
           return [ticket.id, null] as const;
@@ -454,13 +460,13 @@ export function Board() {
           history ?? previous[issueKey] ?? null,
         ]),
       ));
-      setStuckAnalysisLoading(false);
+      setLoadedHistoryRequest(historyRequest);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [historyRequestKey, insightsHistoryRefreshVersion, sprintInsightsOpen]);
+  }, [historyRequest, historyRequestKey, sprintInsightsOpen]);
 
   const stuckAnalysis = useMemo(() => {
     const currentDurationByIssue = new Map<string, number>();
@@ -569,6 +575,8 @@ export function Board() {
     return flaggedIssues;
   }, [attentionTab, activeSprintIssues, blockedIssueIds, blockedIssues, dueIssues, flaggedIssues, stuckAnalysis.issueIds, stuckIssues]);
   const attentionPageCount = Math.max(1, Math.ceil(attentionIssues.length / ATTENTION_PAGE_SIZE));
+  // When the list shrinks, show its last page instead of an empty one.
+  const attentionPage = Math.min(pickedAttentionPage, attentionPageCount - 1);
   const pagedAttentionIssues = useMemo(
     () => attentionIssues.slice(
       attentionPage * ATTENTION_PAGE_SIZE,
@@ -576,9 +584,6 @@ export function Board() {
     ),
     [attentionIssues, attentionPage],
   );
-  useEffect(() => {
-    setAttentionPage((page) => Math.min(page, attentionPageCount - 1));
-  }, [attentionPageCount]);
   const sprintProgress = useMemo(() => {
     const done = activeSprintIssues.filter((ticket) => ticket.status === 'done').length;
     const inProgress = activeSprintIssues.filter((ticket) => (
@@ -633,8 +638,11 @@ export function Board() {
     });
   }, [activeSprintIssues, tickets]);
 
+  // Keeps each column's hand-made order in step with the tickets, and loads the saved order from
+  // localStorage (outside React) when the sprint changes; drag-and-drop also writes this state.
   useEffect(() => {
     if (!activeSprint) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- syncs with localStorage, see above
       setColumnFlatOrders({} as Record<TicketStatus, string[]>);
       prevBoardOrderSprintKeyRef.current = '';
       return;
@@ -667,15 +675,16 @@ export function Board() {
     });
   }, [boardOrderSprintKey, activeSprint, currentSpace.id, fullTicketsByStatus, boardTickets, collapsedParents, hideSubtasksOnBoard, groupMode]);
 
+  const activeSprintId = activeSprint?.id;
   useEffect(() => {
-    if (!activeSprint || groupMode !== 'none') return;
+    if (!activeSprintId || groupMode !== 'none') return;
     if (Object.keys(columnFlatOrders).length === 0) return;
     try {
-      localStorage.setItem(`boardFlatOrder:${currentSpace.id}:${activeSprint.id}`, JSON.stringify(columnFlatOrders));
+      localStorage.setItem(`boardFlatOrder:${currentSpace.id}:${activeSprintId}`, JSON.stringify(columnFlatOrders));
     } catch {
       /* ignore */
     }
-  }, [activeSprint?.id, currentSpace.id, columnFlatOrders, groupMode]);
+  }, [activeSprintId, currentSpace.id, columnFlatOrders, groupMode]);
 
   function openTicketModal(id: string) {
     setSearchParams({ ticket: id }, { replace: false });
@@ -1204,7 +1213,7 @@ export function Board() {
                     type="button"
                     className="board-insights__page-button"
                     disabled={attentionPage === 0}
-                    onClick={() => setAttentionPage((page) => Math.max(0, page - 1))}
+                    onClick={() => setAttentionPage(Math.max(0, attentionPage - 1))}
                   >
                     Prev
                   </button>
@@ -1224,7 +1233,7 @@ export function Board() {
                     type="button"
                     className="board-insights__page-button"
                     disabled={attentionPage >= attentionPageCount - 1}
-                    onClick={() => setAttentionPage((page) => Math.min(attentionPageCount - 1, page + 1))}
+                    onClick={() => setAttentionPage(Math.min(attentionPageCount - 1, attentionPage + 1))}
                   >
                     Next
                   </button>

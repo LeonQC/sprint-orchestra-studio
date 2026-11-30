@@ -55,6 +55,9 @@
   text-align: left;
   font-family: inherit;
   width: 100%;
+  /* The card was a <button>; these keep the size and text color it had then. */
+  line-height: normal;
+  color: buttontext;
 }
 
 .sl-card:hover {

@@ -89,10 +89,6 @@ export function IssueFilterPanel({
   }, [tickets]);
 
   useEffect(() => {
-    if (!open) setAssigneeQuery('');
-  }, [open]);
-
-  useEffect(() => {
     if (!open) return;
     function onDocMouseDown(e: MouseEvent) {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
@@ -125,7 +121,11 @@ export function IssueFilterPanel({
         className={`${triggerClassName}${activeCount > 0 ? ' ifp__trigger--active' : ''}`}
         aria-expanded={open}
         aria-haspopup="dialog"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          // Each time the panel opens, the assignee search starts empty.
+          if (!open) setAssigneeQuery('');
+          setOpen(!open);
+        }}
       >
         Filter{activeCount > 0 ? ` (${activeCount})` : ''}
       </button>

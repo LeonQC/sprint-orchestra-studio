@@ -407,7 +407,21 @@ function LabelSelect({ selected, onChange }: { selected: TicketLabel[]; onChange
 
   return (
     <div className="label-select" ref={ref}>
-      <button type="button" className="label-select__trigger" onClick={() => setOpen((o) => !o)}>
+      {/* A div, not a <button>: each chip has its own remove button, and HTML doesn't allow a
+          button inside a button. */}
+      <div
+        role="button"
+        tabIndex={0}
+        className="label-select__trigger"
+        onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setOpen((o) => !o);
+          }
+        }}
+      >
         {selected.length === 0 && <span>None</span>}
         {selected.map((l) => (
           <span
@@ -425,7 +439,7 @@ function LabelSelect({ selected, onChange }: { selected: TicketLabel[]; onChange
             >✕</button>
           </span>
         ))}
-      </button>
+      </div>
       {open && (
         <div className="label-select__dropdown">
           <div className="label-select__create">
@@ -516,8 +530,11 @@ export function TicketDetailModal({
   const [commentHtml, setCommentHtml] = useState('');
   const [activityTab, setActivityTab] = useState<ActivityTab>('comments');
   const [historyItems, setHistoryItems] = useState<IssueHistoryDto[]>([]);
-  const [attachments, setAttachments] = useState<Ticket['attachments']>([]);
+  const [attachments, setAttachments] = useState<Ticket['attachments']>(ticket.attachments ?? []);
   const [attachmentPreviewUrls, setAttachmentPreviewUrls] = useState<Record<number, string>>({});
+  // Same URLs as attachmentPreviewUrls, read by the download effect to skip images it already has
+  // (reading the state there would make the effect re-run after its own update).
+  const previewUrlCacheRef = useRef<Record<number, string>>({});
   const [previewAttachment, setPreviewAttachment] = useState<NonNullable<Ticket['attachments']>[number] | null>(null);
   const [previewObjectUrl, setPreviewObjectUrl] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState<string | null>(null);
@@ -556,6 +573,8 @@ export function TicketDetailModal({
   const editorAttachmentInputRef = useRef<HTMLInputElement>(null);
   const commentEditorRef = useRef<HTMLDivElement>(null);
   const editingCommentEditorRef = useRef<HTMLDivElement>(null);
+  // The comment's HTML when editing starts; the editor is filled from this once it mounts.
+  const editingCommentStartHtmlRef = useRef('');
   const replyEditorRef = useRef<HTMLDivElement>(null);
   const descriptionEditorRef = useRef<HTMLDivElement>(null);
   const descPendingRef = useRef(new Map<string, PendingAttachment>());
@@ -600,7 +619,11 @@ export function TicketDetailModal({
   const lifecycleBarScrollRef = useRef<HTMLDivElement>(null);
   const [lifecycleBarViewportW, setLifecycleBarViewportW] = useState(0);
 
-  useEffect(() => {
+  // Another ticket opened in the same modal: start from a clean slate (set during render, React's
+  // pattern for resetting state when a value changes). The first ticket gets these as initial state.
+  const [shownTicketId, setShownTicketId] = useState(ticket.id);
+  if (shownTicketId !== ticket.id) {
+    setShownTicketId(ticket.id);
     setDraft({
       ...ticket,
       status: normalizeStatusForIssueType(ticket.issueType, ticket.status),
@@ -624,7 +647,7 @@ export function TicketDetailModal({
     setLinkPickerOpen(false);
     setLinkHighlightIndex(0);
     setLifecycleBarZoom(0);
-  }, [ticket.id]);
+  }
 
   useEffect(() => {
     const editor = replyEditorRef.current;
@@ -636,7 +659,8 @@ export function TicketDetailModal({
   useEffect(() => {
     if (!editingCommentId) return;
     if (!editingCommentEditorRef.current) return;
-    editingCommentEditorRef.current.innerHTML = editingCommentText || '';
+    // Not editingCommentText: it changes on every keystroke, and refilling would move the cursor.
+    editingCommentEditorRef.current.innerHTML = editingCommentStartHtmlRef.current;
   }, [editingCommentId]);
 
   useEffect(() => {
@@ -843,7 +867,7 @@ export function TicketDetailModal({
   useEffect(() => {
     if (!ticket.dbId) return;
     let cancelled = false;
-    const oldUrls = attachmentPreviewUrls;
+    const oldUrls = previewUrlCacheRef.current;
     const imageAttachments = (attachments ?? []).filter((a) => a.contentType?.startsWith('image/'));
     Promise.all(imageAttachments.map(async (a) => {
       if (oldUrls[a.id]) return [a.id, oldUrls[a.id]] as const;
@@ -860,13 +884,12 @@ export function TicketDetailModal({
         if (!pair) return;
         next[pair[0]] = pair[1];
       });
-      setAttachmentPreviewUrls((prev) => {
-        Object.entries(prev).forEach(([idStr, url]) => {
-          const id = Number(idStr);
-          if (!next[id]) URL.revokeObjectURL(url);
-        });
-        return next;
+      Object.entries(previewUrlCacheRef.current).forEach(([idStr, url]) => {
+        const id = Number(idStr);
+        if (!next[id]) URL.revokeObjectURL(url);
       });
+      previewUrlCacheRef.current = next;
+      setAttachmentPreviewUrls(next);
     });
     return () => {
       cancelled = true;
@@ -880,10 +903,14 @@ export function TicketDetailModal({
   }, [previewObjectUrl]);
 
   useEffect(() => {
+    // The refs always hold these same Map objects (only their entries change), so copying is safe.
+    const descPending = descPendingRef.current;
+    const commentPending = commentPendingRef.current;
+    const commentEditPending = commentEditPendingRef.current;
     return () => {
-      revokePendingMap(descPendingRef.current);
-      revokePendingMap(commentPendingRef.current);
-      revokePendingMap(commentEditPendingRef.current);
+      revokePendingMap(descPending);
+      revokePendingMap(commentPending);
+      revokePendingMap(commentEditPending);
     };
   }, []);
 
@@ -1301,6 +1328,7 @@ export function TicketDetailModal({
     const initialHtml = containsHtmlMarkup(comment.content)
       ? hydrateCommentHtml(comment.content)
       : expandAttachmentTokensToHtml(comment.content);
+    editingCommentStartHtmlRef.current = initialHtml;
     setEditingCommentText(initialHtml);
     setEditingCommentAttachmentNames(Array.from(new Set([...namesFromText, ...namesFromHtml])));
   }

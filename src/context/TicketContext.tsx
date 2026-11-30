@@ -1084,6 +1084,7 @@ export function TicketProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- the hook lives next to its provider; editing this file in dev reloads the page instead of hot-swapping
 export function useTickets(): TicketContextValue {
   const ctx = useContext(TicketContext);
   if (!ctx) throw new Error('useTickets must be used inside TicketProvider');

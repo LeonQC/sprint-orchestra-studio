@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useNavigate, useLocation, Navigate } from 'react-router-dom';
 import { useCurrentUser } from '../context/UserContext';
 
@@ -43,16 +43,13 @@ export function Login() {
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  // ?error=... comes from a failed GitHub sign-in redirect.
+  const [error, setError] = useState<string | null>(() => {
+    const err = new URLSearchParams(location.search).get('error');
+    if (!err) return null;
+    return err === 'oauth' ? 'GitHub sign-in was cancelled or failed.' : `Sign-in error: ${err}`;
+  });
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const err = params.get('error');
-    if (err) {
-      setError(err === 'oauth' ? 'GitHub sign-in was cancelled or failed.' : `Sign-in error: ${err}`);
-    }
-  }, [location.search]);
 
   if (isAuthenticated) {
     return <Navigate to={afterLoginPath} replace />;

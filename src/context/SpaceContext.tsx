@@ -305,6 +305,7 @@ export function SpaceProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- the hook lives next to its provider; editing this file in dev reloads the page instead of hot-swapping
 export function useSpaces() {
   const ctx = useContext(SpaceContext);
   if (!ctx) throw new Error('useSpaces must be used inside SpaceProvider');
