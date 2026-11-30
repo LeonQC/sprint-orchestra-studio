@@ -1,0 +1,93 @@
+name: deploy
+
+# Puts a commit on https://app.<domain>, the same way core's deploy.yml ships the backend:
+# - master: by itself, after CI has passed on the push.
+# - any other branch: by hand. Actions -> deploy -> Run workflow -> pick the branch.
+# There is one site, so the last deploy wins: a feature branch stays live until the next deploy.
+# Skips (green) while the repo has no AWS set up (no AWS_DEPLOY_ROLE_ARN variable), e.g. in a fork.
+on:
+  workflow_run: # after CI, so a failing test never reaches the site
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  id-token: write # lets the job ask GitHub for the OIDC token it trades for AWS keys
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  AMPLIFY_BRANCH: live # the Amplify branch app.<domain> points at (core: infra/base/frontend.tf)
+  # workflow_run: the commit CI tested, not whatever the branch points at now.
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  GIT_BRANCH: ${{ github.event.workflow_run.head_branch || github.ref_name }}
+
+jobs:
+  deploy:
+    # After CI, only a push to this repo counts: CI also runs for pull requests from forks.
+    if: >-
+      vars.AWS_DEPLOY_ROLE_ARN != '' &&
+      (github.event_name == 'workflow_dispatch' || (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    concurrency: # two deploys wait for each other instead of racing
+      group: frontend-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # A hand-run deploy can skip CI, so the same checks run here.
+      - run: npm run lint -- --max-warnings 0
+      - run: npm run test:ui
+      - run: npm run build
+        env:
+          VITE_API_URL: https://${{ vars.API_DOMAIN }} # baked into the JavaScript at build time
+
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Upload the build and release it
+        env:
+          APP_ID: ${{ vars.AMPLIFY_APP_ID }}
+        run: |
+          (cd dist && zip -qr ../site.zip .)
+          # Amplify hands out a one-time upload address; the release starts only after the upload.
+          read -r JOB URL < <(aws amplify create-deployment --app-id "$APP_ID" --branch-name "$AMPLIFY_BRANCH" \
+                                --query '[jobId, zipUploadUrl]' --output text)
+          curl -fsS -X PUT -H 'Content-Type: application/zip' --upload-file site.zip "$URL"
+          aws amplify start-deployment --app-id "$APP_ID" --branch-name "$AMPLIFY_BRANCH" --job-id "$JOB" >/dev/null
+          status=PENDING
+          for _ in $(seq 1 60); do
+            status=$(aws amplify get-job --app-id "$APP_ID" --branch-name "$AMPLIFY_BRANCH" --job-id "$JOB" \
+                       --query job.summary.status --output text)
+            case "$status" in
+              SUCCEED) break ;;
+              FAILED|CANCELLED) echo "Amplify job $JOB: $status"; exit 1 ;;
+            esac
+            sleep 5
+          done
+          test "$status" = SUCCEED || { echo "Amplify job $JOB is still $status after 5 minutes"; exit 1; }
+
+      - name: Smoke test
+        env:
+          WEB: ${{ vars.FRONTEND_ORIGIN }}
+        run: |
+          # index.html names this build's JS file (hashed), so finding it means this build is live.
+          js=$(grep -o 'assets/index-[^"]*\.js' dist/index.html | head -1)
+          for _ in $(seq 1 12); do curl -fsS "$WEB/" | grep -q "$js" && break; sleep 10; done
+          curl -fsS "$WEB/" | grep -q "$js" || { echo "$WEB is not serving this build"; exit 1; }
+          # The rewrite rule: reloading a deep link loads the app instead of a 404.
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$WEB/backlog")" = 200
+          echo "Deployed $GIT_BRANCH ($SHA) to $WEB"
