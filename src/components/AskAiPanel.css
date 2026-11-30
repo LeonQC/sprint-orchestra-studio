@@ -104,16 +104,54 @@
 
 /* Feature-specific ("aa-" = Ask AI) */
 
-.aa-modal.bl-modal {
-  width: min(68rem, 96vw);
-  max-width: min(68rem, 96vw);
-  max-height: 92vh;
+:root {
+  --aa-drawer-width: min(30rem, 100vw);
+}
+
+/* A side panel, not a modal: whatever is open (an issue, the board) stays visible and usable next
+   to it. Above the issue modal's overlay (z-index 1000) so it also works from inside an issue. */
+.aa-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--aa-drawer-width);
+  z-index: 1050;
   display: flex;
   flex-direction: column;
-  border-radius: 16px;
+  background: #fff;
+  border-left: 1px solid #e2e8f0;
+  box-shadow: -12px 0 40px rgba(15, 23, 42, 0.14);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 0.22s ease, visibility 0s linear 0.22s;
+}
+
+.aa-drawer--open {
+  transform: translateX(0);
+  visibility: visible;
+  transition: transform 0.22s ease, visibility 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-drawer,
+  .aa-drawer--open {
+    transition: none;
+  }
+}
+
+/* Modals re-center in the space left of the drawer instead of sliding under it. */
+body.aa-drawer-open .ticket-detail-overlay,
+body.aa-drawer-open .bl-overlay {
+  padding-right: calc(var(--aa-drawer-width) + 0.5rem);
 }
 
 .aa-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.85rem 1rem 0.85rem 1.15rem;
+  border-bottom: 1px solid #e2e8f0;
   background: linear-gradient(180deg, #f8f7ff 0%, #ffffff 100%);
 }
 
@@ -121,6 +159,74 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.aa-context {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.aa-context__chip {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  padding: 0.45rem 0.5rem 0.45rem 0.65rem;
+  border: 1.5px solid #c7d2fe;
+  border-radius: 10px;
+  background: #eef2ff;
+  font-size: 0.8rem;
+  color: #312e81;
+}
+
+.aa-context__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aa-context__title {
+  flex: 1;
+  font-weight: 500;
+}
+
+.aa-context__clear {
+  margin-left: auto;
+  flex: none;
+  border: none;
+  background: transparent;
+  color: #6366f1;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 0.75rem;
+}
+
+.aa-context__clear:hover {
+  background: #e0e7ff;
+}
+
+/* Marks where a chat moves on to a different issue. */
+.aa-turn-context {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.35rem;
+  min-width: 0;
+  margin-bottom: 0.35rem;
+  font-size: 0.72rem;
+  color: #64748b;
+}
+
+.aa-turn-context .aa-context__title {
+  flex: 0 1 auto;
 }
 
 .aa-header__badge {
@@ -143,6 +249,7 @@
   gap: 0;
   overflow: hidden;
   background: #fff;
+  padding: 0 1.15rem 1rem;
 }
 
 .aa-top {

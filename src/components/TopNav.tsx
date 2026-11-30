@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useCurrentUser } from '../context/UserContext';
 import { CreateTaskModal } from './CreateTaskModal';
-import { AskAiPanel } from './AskAiPanel';
+import { useAskAi } from '../context/AskAiContext';
 import { IssueQuickSearch } from './IssueQuickSearch';
 
 export function TopNav() {
@@ -10,7 +10,7 @@ export function TopNav() {
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
-  const [showAskAi, setShowAskAi] = useState(false);
+  const askAi = useAskAi();
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -40,7 +40,12 @@ export function TopNav() {
         <button type="button" className="top-nav__create" onClick={() => setShowCreate(true)}>
           Create
         </button>
-        <button type="button" className="top-nav__create" onClick={() => setShowAskAi(true)}>
+        <button
+          type="button"
+          className="top-nav__create"
+          aria-pressed={askAi?.isOpen ?? false}
+          onClick={() => (askAi?.isOpen ? askAi.close() : askAi?.open())}
+        >
           ✨ Ask AI
         </button>
         <div className="top-nav__actions">
@@ -87,7 +92,6 @@ export function TopNav() {
       </header>
 
       {showCreate && <CreateTaskModal onClose={() => setShowCreate(false)} />}
-      {showAskAi && <AskAiPanel onClose={() => setShowAskAi(false)} />}
     </>
   );
 }
