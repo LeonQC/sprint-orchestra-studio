@@ -124,6 +124,33 @@ async function raw(path: string, options?: RequestInit): Promise<Response> {
   return res;
 }
 
+/** POST a form with upload progress. fetch() can't report upload progress, so this uses XHR. */
+function postFormWithProgress<T>(
+  path: string, formData: FormData, onProgress: (loaded: number, total: number) => void,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${BASE_URL}${path}`);
+    const token = getStoredAuthToken();
+    const bearerSent = Boolean(token && shouldSendBearer(path));
+    if (bearerSent) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded, e.total);
+    };
+    xhr.onerror = () => reject(new Error('Cannot reach the server — please check that the backend is running, then try again.'));
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        if (xhr.status === 401) handleUnauthorized(bearerSent);
+        reject(parseApiError(xhr.status, xhr.responseText));
+        return;
+      }
+      const text = xhr.responseText;
+      resolve((text.trim() ? JSON.parse(text) : undefined) as T);
+    };
+    xhr.send(formData);
+  });
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown, headers?: HeadersInit) =>
@@ -133,6 +160,7 @@ export const api = {
   delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
   postForm: <T>(path: string, formData: FormData) =>
     request<T>(path, { method: 'POST', body: formData, headers: {} }),
+  postFormWithProgress,
   getBlob: async (path: string) => {
     const res = await raw(path);
     return res.blob();

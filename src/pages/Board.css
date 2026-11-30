@@ -3350,6 +3350,134 @@
   margin-top: 0.1rem;
 }
 
+.ticket-detail__attachment-limit {
+  margin-left: 0.6rem;
+  font-size: 0.72rem;
+  color: #94a3b8;
+}
+
+/* Upload in progress: name, a thin progress bar, then "1.2 MB of 3.4 MB · 35%". */
+.ticket-detail__upload {
+  background: #f8fafc;
+}
+
+.ticket-detail__upload-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.1rem 0.15rem;
+}
+
+.ticket-detail__upload-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.ticket-detail__upload-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #6366f1, #8b5cf6);
+  transition: width 0.2s ease;
+}
+
+.ticket-detail__upload--done {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.ticket-detail__upload--done .ticket-detail__upload-bar > span {
+  background: #22c55e;
+}
+
+.ticket-detail__upload--done .ticket-detail__attachment-meta {
+  color: #15803d;
+  font-weight: 600;
+}
+
+.ticket-detail__upload--failed {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.ticket-detail__upload--failed .ticket-detail__upload-bar > span {
+  background: #ef4444;
+}
+
+.ticket-detail__upload--failed .ticket-detail__attachment-meta {
+  color: #b91c1c;
+}
+
+.ticket-detail__upload-dismiss {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ticket-detail__upload-dismiss:hover {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+/* Where each file is in the Ask AI pipeline. */
+.ticket-detail__ai-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.ticket-detail__ai-status--muted { background: #f1f5f9; color: #64748b; }
+.ticket-detail__ai-status--working { background: #eef2ff; color: #4338ca; }
+.ticket-detail__ai-status--warn { background: #fffbeb; color: #b45309; }
+.ticket-detail__ai-status--error { background: #fef2f2; color: #b91c1c; }
+
+.ticket-detail__ai-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.ticket-detail__ai-dot--working {
+  background: #6366f1;
+  animation: ticket-ai-pulse 1.2s ease-in-out infinite;
+}
+
+/* Ask AI can read the file: just a quiet green dot, details in the tooltip. */
+.ticket-detail__ai-dot--ready {
+  width: 8px;
+  height: 8px;
+  margin: 0 0.35rem;
+  background: #22c55e;
+  box-shadow: 0 0 0 3px #dcfce7;
+  cursor: help;
+}
+
+@keyframes ticket-ai-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ticket-detail__ai-dot--working { animation: none; }
+}
+
 .ticket-detail__attachment-thumb {
   width: 56px;
   height: 40px;
