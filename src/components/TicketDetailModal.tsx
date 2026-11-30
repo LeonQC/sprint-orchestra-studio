@@ -27,6 +27,7 @@ import { formatDueDateWithTime } from '../utils/dueDate';
 const LIFECYCLE_BAR_ZOOM_MAX_MULT = 14;
 import { attachmentApi, historyApi, issueApi, labelApi } from '../api';
 import { ApiError } from '../api/apiError';
+import { tooLongMessage } from '../utils/textLimits';
 import type { IssueAttachmentDto, IssueHistoryDto, LabelDto } from '../api';
 import { CommentDigestModal } from './CommentDigestModal';
 import { DescriptionReviewModal } from './DescriptionReviewModal';
@@ -1247,6 +1248,11 @@ export function TicketDetailModal({
   async function handleAddComment() {
     if (!ticket.dbId) return;
     const rawHtml = (commentEditorRef.current?.innerHTML ?? commentHtml).trim();
+    const tooLong = tooLongMessage('Comment', rawHtml);
+    if (tooLong) {
+      alert(tooLong);
+      return;
+    }
     let composedContent: string;
     try {
       const finalized = await finalizeEditorHtmlWithUploads(ticket.dbId, rawHtml, commentPendingRef.current);
@@ -1334,6 +1340,11 @@ export function TicketDetailModal({
     if (!ticket.dbId || !replyTarget) return;
     const content = normalizeCommentHtml((replyEditorRef.current?.innerHTML ?? replyHtml).trim());
     if (!stripHtml(content).trim()) return;
+    const tooLong = tooLongMessage('Reply', content);
+    if (tooLong) {
+      alert(tooLong);
+      return;
+    }
     const now = new Date().toISOString();
     const authorName = (
       currentUserId != null
@@ -1387,6 +1398,11 @@ export function TicketDetailModal({
   async function handleSaveEditComment() {
     if (!editingCommentId || !ticket.dbId) return;
     const rawHtml = (editingCommentEditorRef.current?.innerHTML ?? editingCommentText).trim();
+    const tooLong = tooLongMessage('Comment', rawHtml);
+    if (tooLong) {
+      alert(tooLong);
+      return;
+    }
     let composedContent: string;
     try {
       const finalized = await finalizeEditorHtmlWithUploads(ticket.dbId, rawHtml, commentEditPendingRef.current);
@@ -1485,6 +1501,12 @@ export function TicketDetailModal({
 
   async function handleSaveDescription() {
     if (!ticket.dbId || !descriptionEditorRef.current) return;
+    const tooLong = tooLongMessage('Description', descriptionEditorRef.current.innerHTML);
+    if (tooLong) {
+      // The editor stays open with the text, so it can be shortened and saved again.
+      alert(tooLong);
+      return;
+    }
     setDescSaveInProgress(true);
     try {
       const rawHtml = descriptionEditorRef.current.innerHTML;

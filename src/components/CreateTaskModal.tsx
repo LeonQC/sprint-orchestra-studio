@@ -20,6 +20,7 @@ import {
   type DraftEstimate,
 } from '../utils/draftEstimate';
 import { IssueKeyChip } from './IssueKeyChip';
+import { tooLongMessage } from '../utils/textLimits';
 
 const STATUS_OPTIONS: { value: TicketStatus; label: string }[] = [
   { value: 'planned', label: 'Planned' },
@@ -201,6 +202,11 @@ export function CreateTaskModal({
     const parsedPoints = Number(storyPoints);
     const hasPoints = Number.isFinite(parsedPoints) && parsedPoints > 0;
     if (requiresPoints && !hasPoints) return;
+    const tooLong = tooLongMessage('Description', withEstimateRationale(description, appliedRationale) ?? '');
+    if (tooLong) {
+      alert(tooLong);
+      return;
+    }
     const ticket: Ticket = {
       id: resolvedNextId,
       title: title.trim(),
