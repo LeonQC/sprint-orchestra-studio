@@ -140,6 +140,44 @@
   }
 }
 
+/* Opened from the top bar (no issue): a centered dialog over a dimmed page, like before the drawer.
+   Same element as the drawer, so the conversation carries over. No transform transition: switching
+   between drawer and dialog would otherwise slide it across the screen. */
+.aa-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1040;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.aa-drawer.aa-drawer--centered {
+  top: 6vh;
+  bottom: auto;
+  left: 50%;
+  right: auto;
+  width: min(68rem, 96vw);
+  height: min(48rem, 88vh);
+  border: none;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+  transform: translateX(-50%);
+  opacity: 0;
+  transition: opacity 0.15s ease, visibility 0s linear 0.15s;
+}
+
+.aa-drawer.aa-drawer--centered.aa-drawer--open {
+  opacity: 1;
+  transition: opacity 0.15s ease, visibility 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-drawer.aa-drawer--centered,
+  .aa-drawer.aa-drawer--centered.aa-drawer--open {
+    transition: none;
+  }
+}
+
 /* Modals re-center in the space left of the drawer instead of sliding under it. */
 body.aa-drawer-open .ticket-detail-overlay,
 body.aa-drawer-open .bl-overlay {

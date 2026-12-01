@@ -365,9 +365,14 @@ export function AskAiPanel({ open, request, onClose }: AskAiPanelProps) {
   const suggestedPrompts = issueContext ? ISSUE_PROMPTS : SUGGESTED_PROMPTS;
   const emptyTitle = issueContext ? `Ask about ${issueContext.issueKey}` : 'Ask anything about this workspace';
 
+  // From an issue: a drawer beside it. From the top bar: a centered dialog, as before the drawer.
+  const centered = request.context === null;
+
   return (
+    <>
+    {centered && open && <div className="aa-backdrop" onMouseDown={onClose} aria-hidden />}
     <aside
-      className={`aa-drawer${open ? ' aa-drawer--open' : ''}`}
+      className={`aa-drawer${centered ? ' aa-drawer--centered' : ''}${open ? ' aa-drawer--open' : ''}`}
       aria-label="Ask AI"
       inert={!open}
       onKeyDown={(e) => {
@@ -752,5 +757,6 @@ export function AskAiPanel({ open, request, onClose }: AskAiPanelProps) {
         </div>
       </div>
     </aside>
+    </>
   );
 }

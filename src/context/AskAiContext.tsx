@@ -32,11 +32,13 @@ export function AskAiProvider({ children }: { children: ReactNode }) {
   }, []);
   const close = useCallback(() => setIsOpen(false), []);
 
-  // Modals read this to move left and stay visible next to the drawer.
+  // Opened from an issue it is a side drawer, and modals read this to move left and stay visible next
+  // to it. From the top bar it is a centered dialog, so nothing needs to move.
+  const isDrawer = isOpen && request?.context != null;
   useEffect(() => {
-    document.body.classList.toggle('aa-drawer-open', isOpen);
+    document.body.classList.toggle('aa-drawer-open', isDrawer);
     return () => document.body.classList.remove('aa-drawer-open');
-  }, [isOpen]);
+  }, [isDrawer]);
 
   const value = useMemo(() => ({ isOpen, open, close }), [isOpen, open, close]);
 
