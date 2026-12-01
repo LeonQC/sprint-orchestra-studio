@@ -26,10 +26,14 @@ import { formatDueDateWithTime } from '../utils/dueDate';
 /** Zoom slider at 100% → this many × more pixels/ms than “fit to panel”. */
 const LIFECYCLE_BAR_ZOOM_MAX_MULT = 14;
 import { attachmentApi, historyApi, issueApi, labelApi } from '../api';
+import { ApiError } from '../api/apiError';
+import { tooLongMessage } from '../utils/textLimits';
 import type { IssueAttachmentDto, IssueHistoryDto, LabelDto } from '../api';
 import { CommentDigestModal } from './CommentDigestModal';
 import { DescriptionReviewModal } from './DescriptionReviewModal';
 import { PrecedentModal } from './PrecedentModal';
+import { useAskAi } from '../context/AskAiContext';
+import { describeAiStatus, useAttachmentAiStatus } from '../hooks/useAttachmentAiStatus';
 import {
   containsHtmlMarkup,
   escapeCommentHtml,
@@ -175,6 +179,20 @@ interface TicketDetailModalProps {
 
 type ActivityTab = 'all' | 'comments' | 'history' | 'worklog';
 type EditorAttachTarget = 'description' | 'comment' | 'comment-edit' | null;
+
+interface UploadRow {
+  key: string;
+  file: File;
+  /** Bytes sent so far. Equal to file.size while the server is still saving it. */
+  sent: number;
+  status: 'waiting' | 'uploading' | 'done' | 'failed';
+  error?: string;
+  /** False when trying again can't help, e.g. the file is over the size limit. */
+  retryable?: boolean;
+}
+
+// How long a finished upload shows "Uploaded" before it becomes a normal attachment row.
+const UPLOADED_NOTICE_MS = 1500;
 
 /** Fields stored as HTML in the DB — show plain language in History, not raw markup. */
 const HISTORY_HTML_FIELDS = new Set(['description', 'comment']);
@@ -407,7 +425,21 @@ function LabelSelect({ selected, onChange }: { selected: TicketLabel[]; onChange
 
   return (
     <div className="label-select" ref={ref}>
-      <button type="button" className="label-select__trigger" onClick={() => setOpen((o) => !o)}>
+      {/* A div, not a <button>: each chip has its own remove button, and HTML doesn't allow a
+          button inside a button. */}
+      <div
+        role="button"
+        tabIndex={0}
+        className="label-select__trigger"
+        onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setOpen((o) => !o);
+          }
+        }}
+      >
         {selected.length === 0 && <span>None</span>}
         {selected.map((l) => (
           <span
@@ -425,7 +457,7 @@ function LabelSelect({ selected, onChange }: { selected: TicketLabel[]; onChange
             >✕</button>
           </span>
         ))}
-      </button>
+      </div>
       {open && (
         <div className="label-select__dropdown">
           <div className="label-select__create">
@@ -516,8 +548,11 @@ export function TicketDetailModal({
   const [commentHtml, setCommentHtml] = useState('');
   const [activityTab, setActivityTab] = useState<ActivityTab>('comments');
   const [historyItems, setHistoryItems] = useState<IssueHistoryDto[]>([]);
-  const [attachments, setAttachments] = useState<Ticket['attachments']>([]);
+  const [attachments, setAttachments] = useState<Ticket['attachments']>(ticket.attachments ?? []);
   const [attachmentPreviewUrls, setAttachmentPreviewUrls] = useState<Record<number, string>>({});
+  // Same URLs as attachmentPreviewUrls, read by the download effect to skip images it already has
+  // (reading the state there would make the effect re-run after its own update).
+  const previewUrlCacheRef = useRef<Record<number, string>>({});
   const [previewAttachment, setPreviewAttachment] = useState<NonNullable<Ticket['attachments']>[number] | null>(null);
   const [previewObjectUrl, setPreviewObjectUrl] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState<string | null>(null);
@@ -554,8 +589,19 @@ export function TicketDetailModal({
   const linkPickerRef = useRef<HTMLDivElement>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const editorAttachmentInputRef = useRef<HTMLInputElement>(null);
+  // Files picked in the Attachments panel that aren't saved yet: waiting, uploading, or failed.
+  const [uploads, setUploads] = useState<UploadRow[]>([]);
+  // From jira-backend's own setting. Checked here too so an oversized file fails at once, instead of
+  // after uploading every byte only to be refused. Null until loaded: the server still enforces it.
+  const [maxAttachmentBytes, setMaxAttachmentBytes] = useState<number | null>(null);
+  useEffect(() => {
+    attachmentApi.getLimits().then((l) => setMaxAttachmentBytes(l.maxFileBytes)).catch(() => {});
+  }, []);
+  const askAi = useAskAi();
   const commentEditorRef = useRef<HTMLDivElement>(null);
   const editingCommentEditorRef = useRef<HTMLDivElement>(null);
+  // The comment's HTML when editing starts; the editor is filled from this once it mounts.
+  const editingCommentStartHtmlRef = useRef('');
   const replyEditorRef = useRef<HTMLDivElement>(null);
   const descriptionEditorRef = useRef<HTMLDivElement>(null);
   const descPendingRef = useRef(new Map<string, PendingAttachment>());
@@ -600,7 +646,11 @@ export function TicketDetailModal({
   const lifecycleBarScrollRef = useRef<HTMLDivElement>(null);
   const [lifecycleBarViewportW, setLifecycleBarViewportW] = useState(0);
 
-  useEffect(() => {
+  // Another ticket opened in the same modal: start from a clean slate (set during render, React's
+  // pattern for resetting state when a value changes). The first ticket gets these as initial state.
+  const [shownTicketId, setShownTicketId] = useState(ticket.id);
+  if (shownTicketId !== ticket.id) {
+    setShownTicketId(ticket.id);
     setDraft({
       ...ticket,
       status: normalizeStatusForIssueType(ticket.issueType, ticket.status),
@@ -624,7 +674,7 @@ export function TicketDetailModal({
     setLinkPickerOpen(false);
     setLinkHighlightIndex(0);
     setLifecycleBarZoom(0);
-  }, [ticket.id]);
+  }
 
   useEffect(() => {
     const editor = replyEditorRef.current;
@@ -636,7 +686,8 @@ export function TicketDetailModal({
   useEffect(() => {
     if (!editingCommentId) return;
     if (!editingCommentEditorRef.current) return;
-    editingCommentEditorRef.current.innerHTML = editingCommentText || '';
+    // Not editingCommentText: it changes on every keystroke, and refilling would move the cursor.
+    editingCommentEditorRef.current.innerHTML = editingCommentStartHtmlRef.current;
   }, [editingCommentId]);
 
   useEffect(() => {
@@ -843,7 +894,7 @@ export function TicketDetailModal({
   useEffect(() => {
     if (!ticket.dbId) return;
     let cancelled = false;
-    const oldUrls = attachmentPreviewUrls;
+    const oldUrls = previewUrlCacheRef.current;
     const imageAttachments = (attachments ?? []).filter((a) => a.contentType?.startsWith('image/'));
     Promise.all(imageAttachments.map(async (a) => {
       if (oldUrls[a.id]) return [a.id, oldUrls[a.id]] as const;
@@ -860,13 +911,12 @@ export function TicketDetailModal({
         if (!pair) return;
         next[pair[0]] = pair[1];
       });
-      setAttachmentPreviewUrls((prev) => {
-        Object.entries(prev).forEach(([idStr, url]) => {
-          const id = Number(idStr);
-          if (!next[id]) URL.revokeObjectURL(url);
-        });
-        return next;
+      Object.entries(previewUrlCacheRef.current).forEach(([idStr, url]) => {
+        const id = Number(idStr);
+        if (!next[id]) URL.revokeObjectURL(url);
       });
+      previewUrlCacheRef.current = next;
+      setAttachmentPreviewUrls(next);
     });
     return () => {
       cancelled = true;
@@ -880,10 +930,14 @@ export function TicketDetailModal({
   }, [previewObjectUrl]);
 
   useEffect(() => {
+    // The refs always hold these same Map objects (only their entries change), so copying is safe.
+    const descPending = descPendingRef.current;
+    const commentPending = commentPendingRef.current;
+    const commentEditPending = commentEditPendingRef.current;
     return () => {
-      revokePendingMap(descPendingRef.current);
-      revokePendingMap(commentPendingRef.current);
-      revokePendingMap(commentEditPendingRef.current);
+      revokePendingMap(descPending);
+      revokePendingMap(commentPending);
+      revokePendingMap(commentEditPending);
     };
   }, []);
 
@@ -1053,6 +1107,14 @@ export function TicketDetailModal({
     () => (attachments ?? []).filter((a) => a.listInAttachmentPanel !== false),
     [attachments],
   );
+  const aiStatus = useAttachmentAiStatus(Number(currentSpace.id), ticket.id, panelAttachments);
+  const aiViews = new Map(
+    panelAttachments.map((a) => [a.id, describeAiStatus(a, aiStatus.statuses.get(a.id), aiStatus.now)]),
+  );
+
+  function askAboutIssue() {
+    askAi?.open({ issueKey: ticket.id, title: draft.title ?? '', spaceId: Number(currentSpace.id) });
+  }
   // The only hard exclusion is the ticket itself (can't link to yourself).
   // Linking the same target with *different* relations is valid in Jira
   // (e.g. "A blocks B" + "A relates to B"), so we do NOT exclude targets
@@ -1186,6 +1248,11 @@ export function TicketDetailModal({
   async function handleAddComment() {
     if (!ticket.dbId) return;
     const rawHtml = (commentEditorRef.current?.innerHTML ?? commentHtml).trim();
+    const tooLong = tooLongMessage('Comment', rawHtml);
+    if (tooLong) {
+      alert(tooLong);
+      return;
+    }
     let composedContent: string;
     try {
       const finalized = await finalizeEditorHtmlWithUploads(ticket.dbId, rawHtml, commentPendingRef.current);
@@ -1273,6 +1340,11 @@ export function TicketDetailModal({
     if (!ticket.dbId || !replyTarget) return;
     const content = normalizeCommentHtml((replyEditorRef.current?.innerHTML ?? replyHtml).trim());
     if (!stripHtml(content).trim()) return;
+    const tooLong = tooLongMessage('Reply', content);
+    if (tooLong) {
+      alert(tooLong);
+      return;
+    }
     const now = new Date().toISOString();
     const authorName = (
       currentUserId != null
@@ -1301,6 +1373,7 @@ export function TicketDetailModal({
     const initialHtml = containsHtmlMarkup(comment.content)
       ? hydrateCommentHtml(comment.content)
       : expandAttachmentTokensToHtml(comment.content);
+    editingCommentStartHtmlRef.current = initialHtml;
     setEditingCommentText(initialHtml);
     setEditingCommentAttachmentNames(Array.from(new Set([...namesFromText, ...namesFromHtml])));
   }
@@ -1325,6 +1398,11 @@ export function TicketDetailModal({
   async function handleSaveEditComment() {
     if (!editingCommentId || !ticket.dbId) return;
     const rawHtml = (editingCommentEditorRef.current?.innerHTML ?? editingCommentText).trim();
+    const tooLong = tooLongMessage('Comment', rawHtml);
+    if (tooLong) {
+      alert(tooLong);
+      return;
+    }
     let composedContent: string;
     try {
       const finalized = await finalizeEditorHtmlWithUploads(ticket.dbId, rawHtml, commentEditPendingRef.current);
@@ -1423,6 +1501,12 @@ export function TicketDetailModal({
 
   async function handleSaveDescription() {
     if (!ticket.dbId || !descriptionEditorRef.current) return;
+    const tooLong = tooLongMessage('Description', descriptionEditorRef.current.innerHTML);
+    if (tooLong) {
+      // The editor stays open with the text, so it can be shortened and saved again.
+      alert(tooLong);
+      return;
+    }
     setDescSaveInProgress(true);
     try {
       const rawHtml = descriptionEditorRef.current.innerHTML;
@@ -1639,22 +1723,54 @@ export function TicketDetailModal({
       alert('Cannot upload: issue is not synced yet.');
       return;
     }
-    const uploads = Array.from(files);
-    const failedFiles: string[] = [];
-    for (const file of uploads) {
-      try {
-        const created = await attachmentApi.upload(ticket.dbId, file);
-        setAttachments((prev) => [mapAttachmentDto(created), ...(prev ?? [])]);
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : 'Unknown upload error';
-        failedFiles.push(`${file.name} (${msg})`);
-        console.error('Attachment upload failed:', file.name, msg);
+    const rows: UploadRow[] = Array.from(files).map((file) => {
+      if (maxAttachmentBytes !== null && file.size > maxAttachmentBytes) {
+        return {
+          key: crypto.randomUUID(), file, sent: 0, status: 'failed', retryable: false,
+          error: `File is ${formatSize(file.size)}. The limit is ${formatSize(maxAttachmentBytes)}.`,
+        };
       }
-    }
-    if (failedFiles.length > 0) {
-      alert(`Failed to upload: ${failedFiles.join(', ')}`);
-    }
+      return { key: crypto.randomUUID(), file, sent: 0, status: 'waiting' };
+    });
+    setUploads((prev) => [...rows, ...prev]);
     if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+    // One at a time, so the first file finishes fast instead of all of them sharing the bandwidth.
+    for (const row of rows) {
+      if (row.status === 'waiting') await uploadAttachment(ticket.dbId, row);
+    }
+  }
+
+  function updateUpload(key: string, change: Partial<UploadRow>) {
+    setUploads((prev) => prev.map((u) => (u.key === key ? { ...u, ...change } : u)));
+  }
+
+  async function uploadAttachment(issueDbId: number, row: UploadRow) {
+    updateUpload(row.key, { status: 'uploading', sent: 0, error: undefined });
+    try {
+      const created = await attachmentApi.upload(issueDbId, row.file, {
+        // The browser counts the whole request (file plus form wrapping), so scale it to the file.
+        onProgress: (loaded, total) => updateUpload(row.key, { sent: Math.round((loaded / total) * row.file.size) }),
+      });
+      updateUpload(row.key, { status: 'done', sent: row.file.size });
+      setTimeout(() => {
+        setUploads((prev) => prev.filter((u) => u.key !== row.key));
+        setAttachments((prev) => [mapAttachmentDto(created), ...(prev ?? [])]);
+      }, UPLOADED_NOTICE_MS);
+    } catch (e) {
+      updateUpload(row.key, {
+        status: 'failed',
+        error: e instanceof Error ? e.message : 'Upload failed',
+        retryable: !(e instanceof ApiError && e.status === 413),
+      });
+    }
+  }
+
+  function retryUpload(row: UploadRow) {
+    if (ticket.dbId) void uploadAttachment(ticket.dbId, row);
+  }
+
+  function dismissUpload(key: string) {
+    setUploads((prev) => prev.filter((u) => u.key !== key));
   }
 
   async function handleDownloadAttachment(attachmentId: number, fileName: string) {
@@ -2461,6 +2577,17 @@ export function TicketDetailModal({
             </div>
           </div>
           <div className="ticket-detail__header-actions">
+            {askAi && (
+              <button
+                type="button"
+                className={`ticket-detail__ai-trigger${askAi.isOpen ? ' ticket-detail__ai-trigger--open' : ''}`}
+                onClick={() => askAboutIssue()}
+                title="Ask AI about this issue. The issue stays open next to the answer."
+              >
+                <span className="ticket-detail__ai-icon" aria-hidden>✨</span>
+                Ask AI
+              </button>
+            )}
             <div className="ticket-detail__ai-wrapper" ref={aiMenuRef}>
               <button
                 type="button"
@@ -2635,6 +2762,9 @@ export function TicketDetailModal({
                 >
                   + Add attachment
                 </button>
+                {maxAttachmentBytes !== null && (
+                  <span className="ticket-detail__attachment-limit">Up to {formatSize(maxAttachmentBytes)} per file</span>
+                )}
                 <input
                   ref={attachmentInputRef}
                   type="file"
@@ -2644,11 +2774,58 @@ export function TicketDetailModal({
                 />
               </div>
               <div className="ticket-detail__attachment-list">
-                {panelAttachments.length === 0 && (
+                {panelAttachments.length === 0 && uploads.length === 0 && (
                   <p className="ticket-detail__no-comments">No attachments yet.</p>
                 )}
+                {uploads.map((u) => {
+                  const percent = u.file.size > 0 ? Math.round((u.sent / u.file.size) * 100) : 100;
+                  let label = `${formatSize(u.sent)} of ${formatSize(u.file.size)} · ${percent}%`;
+                  if (u.status === 'waiting') label = 'Waiting to upload…';
+                  if (u.status === 'uploading' && percent >= 100) label = 'Finishing…';
+                  if (u.status === 'done') label = '✓ Uploaded';
+                  if (u.status === 'failed') label = `Upload failed: ${u.error}`;
+                  return (
+                    <div
+                      key={u.key}
+                      className={`ticket-detail__attachment-item ticket-detail__upload ticket-detail__upload--${u.status}`}
+                    >
+                      <div className="ticket-detail__upload-body">
+                        <span className="ticket-detail__attachment-name">{u.file.name}</span>
+                        <div
+                          className="ticket-detail__upload-bar"
+                          role="progressbar"
+                          aria-label={`Uploading ${u.file.name}`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={percent}
+                        >
+                          <span style={{ width: `${u.status === 'waiting' ? 0 : percent}%` }} />
+                        </div>
+                        <span className="ticket-detail__attachment-meta" aria-live="polite">{label}</span>
+                      </div>
+                      {u.status === 'failed' && (
+                        <>
+                          {u.retryable !== false && (
+                            <button type="button" className="ticket-detail__btn ticket-detail__btn--ghost" onClick={() => retryUpload(u)}>
+                              Retry
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="ticket-detail__upload-dismiss"
+                            onClick={() => dismissUpload(u.key)}
+                            aria-label={`Dismiss ${u.file.name}`}
+                          >
+                            ✕
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
                 {panelAttachments.map((a) => {
                   const badge = attachmentTypeBadge(a.contentType, a.originalFilename);
+                  const ai = aiViews.get(a.id);
                   return (
                   <div key={a.id} className="ticket-detail__attachment-item">
                     <button
@@ -2670,6 +2847,15 @@ export function TicketDetailModal({
                         {a.uploaderName ?? 'Unknown'} · {formatSize(a.sizeBytes)} · {formatTs(a.createdAt)}
                       </span>
                     </button>
+                    {aiStatus.available && ai?.tone === 'ready' && (
+                      <span className="ticket-detail__ai-dot ticket-detail__ai-dot--ready" title={ai.detail} role="img" aria-label={ai.detail} />
+                    )}
+                    {aiStatus.available && ai && ai.tone !== 'ready' && (
+                      <span className={`ticket-detail__ai-status ticket-detail__ai-status--${ai.tone}`} title={ai.detail}>
+                        <span className={`ticket-detail__ai-dot ticket-detail__ai-dot--${ai.tone}`} aria-hidden />
+                        {ai.label}
+                      </span>
+                    )}
                     <button
                       type="button"
                       className="ticket-detail__comment-action ticket-detail__comment-action--delete"

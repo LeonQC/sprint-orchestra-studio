@@ -41,12 +41,23 @@ export function SpacesList() {
         {spaces.map((space) => {
           const members = users.filter((u) => space.members.includes(u.id));
           const admin = users.find((u) => u.id === space.ownerId);
+          // A div, not a <button>: the card holds the "View all members" button, and HTML
+          // doesn't allow a button inside a button.
           return (
-            <button
+            <div
               key={space.id}
-              type="button"
+              role="button"
+              tabIndex={0}
               className="sl-card"
               onClick={() => handleSelectSpace(space)}
+              onKeyDown={(e) => {
+                // Only the card's own keys: Enter on the inner button must not open the space too.
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleSelectSpace(space);
+                }
+              }}
             >
               <div className="sl-card__icon" style={{ background: space.color }}>
                 {space.name.charAt(0).toUpperCase()}
@@ -83,7 +94,7 @@ export function SpacesList() {
                   <span className="sl-card__no-members">No members</span>
                 )}
               </div>
-            </button>
+            </div>
           );
         })}
       </div>

@@ -62,6 +62,8 @@ interface UserContextValue {
 
 const UserContext = createContext<UserContextValue | null>(null);
 
+// Read outside React (issueUserFields.ts) as well as by components, so it stays a module variable.
+// eslint-disable-next-line react-refresh/only-export-components -- a dev-only hot-reload limitation
 export let USERS: AppUser[] = [];
 
 export function UserProvider({ children }: { children: React.ReactNode }) {
@@ -304,6 +306,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- the hook lives next to its provider; editing this file in dev reloads the page instead of hot-swapping
 export function useCurrentUser(): UserContextValue {
   const ctx = useContext(UserContext);
   if (!ctx) throw new Error('useCurrentUser must be used inside UserProvider');

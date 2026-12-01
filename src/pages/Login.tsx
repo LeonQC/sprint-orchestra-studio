@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useNavigate, useLocation, Navigate } from 'react-router-dom';
 import { useCurrentUser } from '../context/UserContext';
 
@@ -43,16 +43,13 @@ export function Login() {
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  // ?error=... comes from a failed GitHub sign-in redirect.
+  const [error, setError] = useState<string | null>(() => {
+    const err = new URLSearchParams(location.search).get('error');
+    if (!err) return null;
+    return err === 'oauth' ? 'GitHub sign-in was cancelled or failed.' : `Sign-in error: ${err}`;
+  });
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const err = params.get('error');
-    if (err) {
-      setError(err === 'oauth' ? 'GitHub sign-in was cancelled or failed.' : `Sign-in error: ${err}`);
-    }
-  }, [location.search]);
 
   if (isAuthenticated) {
     return <Navigate to={afterLoginPath} replace />;
@@ -89,7 +86,11 @@ export function Login() {
           </svg>
           <h1 className="login-title">Jira</h1>
         </div>
-        <p className="login-subtitle">Log in with username and password, or use GitHub (new accounts are created automatically).</p>
+        <p className="login-subtitle">
+          {githubOAuthEnabled
+            ? 'Log in with username and password, or use GitHub (new accounts are created automatically).'
+            : 'Log in with your username and password.'}
+        </p>
 
         <form className="login-form" onSubmit={handleSubmit}>
           <div className="login-field">
@@ -161,9 +162,13 @@ export function Login() {
           </>
         )}
 
-        <div className="login-divider">
-          <span>or quick login as</span>
-        </div>
+        {/* A public deployment turns the demo buttons off and the API returns no accounts: hide the
+            whole section instead of reporting an "empty database". */}
+        {(usersLoading || usersLoadError || quickLoginUsers.length > 0) && (
+          <div className="login-divider">
+            <span>or quick login as</span>
+          </div>
+        )}
 
         {usersLoading && <p className="login-hint">Loading demo users…</p>}
 
@@ -179,10 +184,6 @@ export function Login() {
               Retry
             </button>
           </div>
-        )}
-
-        {!usersLoading && !usersLoadError && quickLoginUsers.length === 0 && (
-          <p className="login-hint">No users returned from the API (empty database).</p>
         )}
 
         <div className="login-quick-users">

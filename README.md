@@ -9,7 +9,7 @@ React + Vite + TypeScript. The backend services live in
 
 ## Setup
 
-Requires Node.js 20+ and the backend stack running (`scripts/dev_up.sh` in sprint-orchestra-core).
+Requires Node.js 20.19+ (Vite 7) and the backend stack running (`scripts/dev_up.sh` in sprint-orchestra-core).
 
 ```bash
 npm install
@@ -32,11 +32,18 @@ npm run dev                  # http://localhost:5173
 The SPA calls relative paths (`/api/...`, `/api/ai/...`). In development, the Vite server proxies them
 (`vite.config.ts`): `/api/ai/*` goes to ai-service (`:8200`, prefix stripped), everything else under
 `/api` and the GitHub OAuth paths go to jira-backend (`:8081`). Override the targets with
-`JIRA_BACKEND_URL` / `AI_SERVICE_URL`. When deployed, CloudFront and an Application Load Balancer do
-the same routing, so the browser only ever talks to one origin and no CORS setup is needed.
+`JIRA_BACKEND_URL` / `AI_SERVICE_URL`.
 
-Leave `VITE_API_URL` unset unless a build is served from a different origin than its API; then set it
-to that API origin before `npm run build`.
+When deployed, the page and the API are on different origins (`app.<domain>` on Amplify,
+`api.<domain>` on the backend's load balancer, which routes `/api/ai` the same way). The build then
+needs `VITE_API_URL=https://api.<domain>`, and the backend allows the page's origin with CORS. Leave
+`VITE_API_URL` unset locally.
+
+## Deployment
+
+The page is served by AWS Amplify Hosting at `https://app.<domain>`. GitHub Actions runs ESLint, tests
+and the build on every push and PR (`ci.yml`), and deploys (`deploy.yml`) only by hand: Run workflow, pick a
+branch. A push or merge never deploys. Setup and checks: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Layout
 

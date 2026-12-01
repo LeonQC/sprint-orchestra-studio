@@ -1,7 +1,7 @@
 import { api } from './client';
 
 /**
- * Called as `/api/ai/**` on the app's own origin; the Vite dev proxy (CloudFront + ALB when deployed)
+ * Called as `/api/ai/**` (on the API origin, see client.ts); the Vite dev proxy locally, the ALB when deployed,
  * strips the prefix and forwards to ai-service, which verifies the same JWT as every other call.
  */
 
@@ -252,6 +252,24 @@ export interface AskResponseDto {
    *  clarification round (or any other follow-up) showing up as two separate traces. Optional so a
    *  rolling frontend deploy still accepts an older backend. */
   traceParent?: string;
+}
+
+export type AttachmentAiState = 'in_progress' | 'indexed' | 'empty' | 'skipped' | 'failed';
+
+export interface AttachmentAiStatusDto {
+  attachmentId: number;
+  state: AttachmentAiState;
+  /** While in_progress: fetch | parse | chunk | embed | store. */
+  stage?: string | null;
+  chunkCount?: number | null;
+  durationMs?: number | null;
+  errorType?: string | null;
+  startedAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface AttachmentAiStatusResponseDto {
+  attachments: AttachmentAiStatusDto[];
 }
 
 export interface SemanticSearchHitDto {
@@ -660,6 +678,10 @@ export const aiApi = {
       traceParent ? { traceparent: traceParent } : undefined,
       onToken,
     ),
+  /** Where each of an issue's attachments is in the Ask AI pipeline. Attachments missing from the
+   *  list haven't been picked up yet (still queued). */
+  attachmentAiStatus: (spaceId: number, issueKey: string) =>
+    api.post<AttachmentAiStatusResponseDto>('/api/ai/attachments/ai-status', { spaceId, issueKey }),
   /** Retrieval only, no LLM — ranked issues (deduped, best chunk per issue), not a generated answer.
    *  Backs both the "find related issues" search mode and duplicate-issue detection. */
   search: (query: string, spaceIds: number[], limit = 10) =>

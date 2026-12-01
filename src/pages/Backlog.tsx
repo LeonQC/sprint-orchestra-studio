@@ -1108,7 +1108,7 @@ export function Backlog() {
   const [recoveryCheckSprintId, setRecoveryCheckSprintId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [topLevelOnly, setTopLevelOnly] = useState(false);
-  const [assigneeFilter, setAssigneeFilter] = useState<string[]>([]);
+  const [pickedAssignees, setAssigneeFilter] = useState<string[]>([]);
   const [issueFilters, setIssueFilters] = useState<IssueFilters>(EMPTY_ISSUE_FILTERS);
   /** Parent issue keys with subtasks folded (hidden). */
   const [collapsedParents, setCollapsedParents] = useState<Set<string>>(() => new Set());
@@ -1138,14 +1138,13 @@ export function Backlog() {
     [tickets, currentSpace],
   );
 
-  useEffect(() => {
-    setAssigneeFilter((prev) => {
-      const next = prev.filter(
-        (f) => f === BOARD_ASSIGNEE_FILTER_UNASSIGNED || backlogAssigneeNames.sortedNames.includes(f),
-      );
-      return next.length === prev.length ? prev : next;
-    });
-  }, [backlogAssigneeNames.sortedNames]);
+  // A picked assignee who is no longer in the list stops filtering.
+  const assigneeFilter = useMemo(
+    () => pickedAssignees.filter(
+      (f) => f === BOARD_ASSIGNEE_FILTER_UNASSIGNED || backlogAssigneeNames.sortedNames.includes(f),
+    ),
+    [pickedAssignees, backlogAssigneeNames.sortedNames],
+  );
 
   const filteredTickets = useMemo(() => {
     const byHierarchy = topLevelOnly

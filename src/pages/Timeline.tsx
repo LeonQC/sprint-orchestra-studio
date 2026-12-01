@@ -117,9 +117,15 @@ export function Timeline() {
   const [selectedStatuses, setSelectedStatuses] = useState<TimelineStatusCategory[]>([]);
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [scale, setScale] = useState<Scale>('weeks');
-  const [collapsedEpics, setCollapsedEpics] = useState<Set<string>>(() => new Set());
-  const collapseScopeRef = useRef<string | null>(null);
-  const initializedCollapseGroupsRef = useRef<Set<string>>(new Set());
+  // Every group starts collapsed: this holds only the ones the user opened, so groups that arrive
+  // later (space data still loading) are collapsed too, and a refresh keeps the user's choices.
+  const [expandedEpics, setExpandedEpics] = useState<Set<string>>(() => new Set());
+  const [expandedSpaceId, setExpandedSpaceId] = useState(currentSpace.id);
+  if (expandedSpaceId !== currentSpace.id) {
+    // Another space: everything collapsed again (set during render, React's reset pattern).
+    setExpandedSpaceId(currentSpace.id);
+    setExpandedEpics(new Set());
+  }
   const [viewOpen, setViewOpen] = useState(false);
   const [view, setView] = useState<TimelineViewSettings>({
     showSprints: true,
@@ -265,31 +271,6 @@ export function Timeline() {
     ].filter((g) => g.items.length > 0);
   }, [epics, filteredRoots, selectedEpicIds, tickets]);
 
-  useEffect(() => {
-    const groupIds = groupedIssues.map((group) => group.groupId);
-
-    if (collapseScopeRef.current !== currentSpace.id) {
-      collapseScopeRef.current = currentSpace.id;
-      initializedCollapseGroupsRef.current = new Set(groupIds);
-      setCollapsedEpics(new Set(groupIds));
-      return;
-    }
-
-    // Groups can arrive after the first render while space data is loading.
-    // Collapse each group only the first time it appears; later API refreshes
-    // must not override a user's manual expand/collapse choice.
-    const unseenGroupIds = groupIds.filter(
-      (groupId) => !initializedCollapseGroupsRef.current.has(groupId),
-    );
-    if (unseenGroupIds.length === 0) return;
-
-    unseenGroupIds.forEach((groupId) => initializedCollapseGroupsRef.current.add(groupId));
-    setCollapsedEpics((previous) => {
-      const next = new Set(previous);
-      unseenGroupIds.forEach((groupId) => next.add(groupId));
-      return next;
-    });
-  }, [currentSpace.id, groupedIssues]);
 
   const totalSpanMs = bounds.max.getTime() - bounds.min.getTime();
   // Returns a pixel offset within the time-track (0..trackWidth).
@@ -736,7 +717,7 @@ export function Timeline() {
             <div className="timeline-section-title">Work</div>
             <div className="timeline-issues">
               {groupedIssues.map((g) => {
-                const collapsed = collapsedEpics.has(g.groupId);
+                const collapsed = !expandedEpics.has(g.groupId);
                 const completedCount = g.descendants.filter((t) => t.status === 'done').length;
                 const allChildrenDone = g.descendants.length > 0 && completedCount === g.descendants.length;
                 return (
@@ -746,7 +727,7 @@ export function Timeline() {
                         type="button"
                         className="timeline-group__toggle"
                         onClick={() => {
-                          setCollapsedEpics((prev) => {
+                          setExpandedEpics((prev) => {
                             const next = new Set(prev);
                             if (next.has(g.groupId)) next.delete(g.groupId);
                             else next.add(g.groupId);

@@ -6,7 +6,14 @@ import './Login.css';
 export function OAuthCallback() {
   const navigate = useNavigate();
   const { applyOAuthSession } = useCurrentUser();
-  const [message, setMessage] = useState('Signing you in…');
+  // Read once, before the effect below removes it from the address bar.
+  const [token] = useState(() => {
+    const hash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
+    const hashParams = new URLSearchParams(hash);
+    const queryParams = new URLSearchParams(window.location.search);
+    return hashParams.get('access_token') ?? queryParams.get('access_token');
+  });
+  const [message, setMessage] = useState(token ? 'Signing you in…' : 'Missing token. Redirecting to login…');
   const handledRef = useRef(false);
 
   useEffect(() => {
@@ -16,15 +23,11 @@ export function OAuthCallback() {
     }
     handledRef.current = true;
 
-    const hash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
-    const hashParams = new URLSearchParams(hash);
-    const queryParams = new URLSearchParams(window.location.search);
-    const token = hashParams.get('access_token') ?? queryParams.get('access_token');
-
     if (!token) {
-      setMessage('Missing token. Redirecting to login…');
-      const t = setTimeout(() => navigate('/login?error=oauth', { replace: true }), 800);
-      return () => clearTimeout(t);
+      // No cleanup that cancels this: in dev, StrictMode runs the effect twice and handledRef skips
+      // the second run, so cancelling here would leave the page stuck.
+      setTimeout(() => navigate('/login?error=oauth', { replace: true }), 800);
+      return;
     }
     window.history.replaceState(null, '', window.location.pathname);
 
@@ -37,7 +40,7 @@ export function OAuthCallback() {
         setTimeout(() => navigate('/login?error=oauth_session', { replace: true }), 800);
       }
     })();
-  }, [navigate, applyOAuthSession]);
+  }, [navigate, applyOAuthSession, token]);
 
   return (
     <div className="login-page">

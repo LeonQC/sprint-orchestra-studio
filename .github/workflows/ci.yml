@@ -1,0 +1,28 @@
+name: CI
+
+# Checks every push and PR. Deploying is deploy.yml: it runs after this passes on master, or by hand
+# for any branch.
+on:
+  push:
+  pull_request:
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Warnings fail too: the code has none, so a new one is visible in the PR, not buried in the log.
+      - run: npm run lint -- --max-warnings 0
+      - run: npm run test:ui
+      # `build` is `tsc -b && vite build`, so this is also the type check. The API address is a
+      # placeholder: only Amplify's build needs the real one.
+      - run: npm run build
+        env:
+          VITE_API_URL: https://api.example.com

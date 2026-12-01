@@ -10,10 +10,36 @@ import { IssueKeyChip } from './IssueKeyChip';
 import { AiUsageCard } from './AiUsageCard';
 import { AnswerFeedback } from './AnswerFeedback';
 import { formatDuration } from '../utils/formatDuration';
+import type { AskAiIssueContext, AskAiOpenRequest } from '../context/AskAiContext';
 import './AskAiPanel.css';
 
 interface AskAiPanelProps {
+  open: boolean;
+  request: AskAiOpenRequest;
   onClose: () => void;
+}
+
+const ISSUE_PROMPTS = [
+  'Summarize this issue',
+  'What do its attachments say?',
+  'Is anything blocking it?',
+  'Have we solved something similar before?',
+];
+
+/** The question as sent: names the issue so a short follow-up like "is it blocked?" still finds the
+ *  right thing. The chat shows what the user typed. */
+function questionForContext(question: string, context: AskAiIssueContext | null): string {
+  if (!context) return question;
+  return `About issue ${context.issueKey} ("${context.title}"): ${question}`;
+}
+
+function ContextChip({ context }: { context: AskAiIssueContext }) {
+  return (
+    <>
+      <IssueKeyChip issueKey={context.issueKey} size="sm" />
+      <span className="aa-context__title">{context.title}</span>
+    </>
+  );
 }
 
 /** Clickable starting points shown only before the first question — gives an empty conversation
@@ -57,6 +83,10 @@ const MAX_DEEP_SPACES = 3;
  *  citations/abstained render per-turn, not just the latest one). */
 interface ConversationTurn {
   question: string;
+  /** What was actually sent (see questionForContext); history replays this, not `question`. */
+  askedAs: string;
+  /** The issue this question was about, shown on the turn so a long chat stays readable. */
+  context: AskAiIssueContext | null;
   result: AskResponseDto;
   /** Set when the user dismissed a clarification with "Never mind" instead of answering it. The
    *  turn stays visible (greyed, non-interactive) so the thread still reads truthfully, but it is
@@ -162,9 +192,23 @@ function ClarificationPrompt({
   );
 }
 
-export function AskAiPanel({ onClose }: AskAiPanelProps) {
+export function AskAiPanel({ open, request, onClose }: AskAiPanelProps) {
   const { spaces, currentSpace } = useSpaces();
   const [query, setQuery] = useState('');
+  const [issueContext, setIssueContext] = useState<AskAiIssueContext | null>(request.context);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Every open() applies its own context: from an issue it narrows to that issue, from the top bar
+  // it goes back to whole spaces. The conversation itself is kept either way.
+  const [appliedRequestId, setAppliedRequestId] = useState(request.id);
+  if (request.id !== appliedRequestId) {
+    setAppliedRequestId(request.id);
+    setIssueContext(request.context);
+  }
+
+  useEffect(() => {
+    if (open) inputRef.current?.focus();
+  }, [open, request]);
   const [selectedSpaceIds, setSelectedSpaceIds] = useState<Set<string>>(() => new Set(spaces.map((s) => s.id)));
   const [loading, setLoading] = useState(false);
   // Fast by default: deep investigation costs about twice as much and did not answer more accurately
@@ -198,7 +242,7 @@ export function AskAiPanel({ onClose }: AskAiPanelProps) {
     () => conversation
       .filter((t) => !t.abandoned)  // a skipped clarification is not context for the next question
       .flatMap((t): ChatTurnDto[] => [
-        { role: 'user', content: t.question },
+        { role: 'user', content: t.askedAs },
         { role: 'assistant', content: t.result.answer, clarification: !!t.result.needsClarification },
       ]),
     [conversation],
@@ -218,12 +262,6 @@ export function AskAiPanel({ onClose }: AskAiPanelProps) {
     .map((t) => t.result.historySummary)
     .filter((s): s is HistorySummaryDto => !!s)
     .at(-1);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
 
   // Auto-scroll, ChatGPT-style: a sentinel div at the very end of the scrollable body, scrolled into
   // view whenever a new turn lands or the "Working…" indicator appears — so a growing conversation
@@ -248,10 +286,15 @@ export function AskAiPanel({ onClose }: AskAiPanelProps) {
     };
   }
 
+  // An issue lives in one space, so its context decides the scope instead of the space pills.
   const spaceIds = useMemo(
-    () => spaces.filter((s) => selectedSpaceIds.has(s.id)).map((s) => Number(s.id)),
-    [spaces, selectedSpaceIds],
+    () => (issueContext
+      ? [issueContext.spaceId]
+      : spaces.filter((s) => selectedSpaceIds.has(s.id)).map((s) => Number(s.id))),
+    [spaces, selectedSpaceIds, issueContext],
   );
+  // Deep splits work across spaces; one issue is always one space.
+  const effectiveMode: AskMode = issueContext ? 'fast' : mode;
 
   function toggleSpace(id: string) {
     setSelectedSpaceIds((prev) => {
@@ -271,14 +314,16 @@ export function AskAiPanel({ onClose }: AskAiPanelProps) {
     setError(null);
     setStageLabel(null);
     setStreamingText('');
+    const context = issueContext;
+    const askedAs = questionForContext(question, context);
     try {
       const result = await aiApi.askStream(
-        question, spaceIds, history, setStageLabel, lastTraceParent,
+        askedAs, spaceIds, history, setStageLabel, lastTraceParent,
         (t) => setStreamingText((prev) => prev + t),
-        mode,
+        effectiveMode,
         historySummary,
       );
-      setConversation((prev) => [...prev, { question, result }]);
+      setConversation((prev) => [...prev, { question, askedAs, context, result }]);
       setQuery('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed — try again.');
@@ -317,23 +362,53 @@ export function AskAiPanel({ onClose }: AskAiPanelProps) {
   const hasResult = conversation.length > 0 || error !== null;
   const isEmpty = conversation.length === 0 && !loading && !error;
 
-  return (
-    <div className="bl-overlay" onMouseDown={onClose}>
-      <div className="bl-modal aa-modal" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="bl-modal__header aa-header">
-          <h2 className="bl-modal__title aa-header__title">
-            <span className="aa-header__badge" aria-hidden>✨</span>
-            Ask AI
-          </h2>
-          <button type="button" className="bl-modal__close" onClick={onClose} aria-label="Close">✕</button>
-        </div>
-        <div className="bl-modal__body aa-body">
-          <div className="aa-top">
-            <p className="aa-hint">
-              Ask about existing issues, sprints, or decisions — AI automatically chooses the right
-              search or structured data source, cites real issues, and says when it does not know.
-            </p>
+  const suggestedPrompts = issueContext ? ISSUE_PROMPTS : SUGGESTED_PROMPTS;
+  const emptyTitle = issueContext ? `Ask about ${issueContext.issueKey}` : 'Ask anything about this workspace';
 
+  // From an issue: a drawer beside it. From the top bar: a centered dialog, as before the drawer.
+  const centered = request.context === null;
+
+  return (
+    <>
+    {centered && open && <div className="aa-backdrop" onMouseDown={onClose} aria-hidden />}
+    <aside
+      className={`aa-drawer${centered ? ' aa-drawer--centered' : ''}${open ? ' aa-drawer--open' : ''}`}
+      aria-label="Ask AI"
+      inert={!open}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        // Stop here so an issue open behind the drawer doesn't close too (it listens on document).
+        e.nativeEvent.stopPropagation();
+        onClose();
+      }}
+    >
+      <div className="aa-header">
+        <h2 className="aa-header__title">
+          <span className="aa-header__badge" aria-hidden>✨</span>
+          Ask AI
+        </h2>
+        <button type="button" className="bl-modal__close" onClick={onClose} aria-label="Close Ask AI" title="Close (Esc)">✕</button>
+      </div>
+      <div className="aa-body">
+        <div className="aa-top">
+          {issueContext ? (
+            <div className="aa-context">
+              <span className="aa-scope__label">Asking about</span>
+              <div className="aa-context__chip">
+                <ContextChip context={issueContext} />
+                <button
+                  type="button"
+                  className="aa-context__clear"
+                  onClick={() => setIssueContext(null)}
+                  aria-label="Ask about the whole space instead"
+                  title="Ask about the whole space instead"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          ) : (
+          <>
             <div className="aa-scope">
               <span className="aa-scope__label">Search in</span>
               <div className="aa-scope__pills">
@@ -379,299 +454,309 @@ export function AskAiPanel({ onClose }: AskAiPanelProps) {
                 so one search agent will answer. Deselect some spaces to use it.
               </p>
             )}
-          </div>
+          </>
+          )}
+        </div>
 
-          {/* Scrollable message thread, ChatGPT-style — the composer below stays fixed while this
-              area grows and scrolls independently as the conversation gets longer. */}
-          <div className="aa-scroll">
-            {isEmpty && (
-              <div className="aa-empty">
-                <div className="aa-empty__icon" aria-hidden>✨</div>
-                <p className="aa-empty__title">Ask anything about this workspace</p>
-                <p className="aa-empty__hint">Try one of these, or type your own below.</p>
-                <div className="aa-suggestions">
-                  {SUGGESTED_PROMPTS.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      className="aa-suggestion"
-                      disabled={spaceIds.length === 0}
-                      onClick={() => handleSubmit(prompt)}
-                    >
-                      {prompt}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {error && <p className="aa-error">{error}</p>}
-
-            {conversation.length > 0 && (
-              <div className="aa-thread">
-                {conversation.map((turn, i) => (
-                  <div className="aa-result" key={i}>
-                    <div className="aa-turn-question__row">
-                      <p className="aa-turn-question">{turn.question}</p>
-                    </div>
-                    <div className="aa-turn-answer__row">
-                      <span className="aa-turn-answer__avatar" aria-hidden>✨</span>
-                      <div className="aa-turn-answer__body">
-                        {turn.result.cacheHit && (
-                          // Rendered only on a hit: an uncached answer is the normal case and gets
-                          // no badge, so this never becomes decoration people stop reading. The
-                          // elapsed time is part of the badge rather than a separate line because
-                          // the number IS the claim — "Cached" alone invites "cached from where,
-                          // and did it actually save anything?", which a single-digit millisecond
-                          // figure answers on sight.
-                          <div
-                            className="aa-cached"
-                            title={
-                              'Served from the semantic answer cache — no retrieval and no LLM call. '
-                              + 'Cached answers are scoped to these spaces and are discarded '
-                              + 'automatically when anything they could depend on is re-indexed. '
-                              + 'Expand "Stage latency" for the per-stage proof.'
-                            }
-                          >
-                            <span className="aa-cached__icon" aria-hidden>⚡</span>
-                            <span>Cached</span>
-                            {turn.result.stageTimings && (
-                              <span className="aa-cached__meta">
-                                · {formatDuration(turn.result.stageTimings.totalMs)}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                        {turn.result.executionMode === 'multi' && (
-                          <div className="aa-mode-badge" title={turn.result.modeRouteReason}>
-                            Several search agents were used · one per space
-                          </div>
-                        )}
-                        {turn.result.executionMode === 'single'
-                          && turn.result.modeRouteSource !== undefined
-                          && ['rule', 'model', 'fallback'].includes(turn.result.modeRouteSource)
-                          && turn.result.modeRouteReason && (
-                          // Deep was on but one agent answered: say why, so the answer is never
-                          // mistaken for a deep one. Fast never reaches here (its source is "user").
-                          <div className="aa-mode-badge aa-mode-badge--note">
-                            Answered by one search agent: {turn.result.modeRouteReason}
-                          </div>
-                        )}
-                        {turn.result.historySummary && (
-                          <div className="aa-mode-badge aa-mode-badge--note">
-                            This chat is long, so its earlier questions were summarized. The
-                            latest answer is still read in full.
-                          </div>
-                        )}
-                        {turn.result.needsClarification ? (
-                          // Clarification picker: the choice is resent through the normal
-                          // handleSubmit as the next message. Only the latest turn is clickable.
-                          <ClarificationPrompt
-                            question={turn.result.answer}
-                            options={turn.result.clarificationOptions ?? []}
-                            interactive={i === conversation.length - 1 && !loading && !turn.abandoned}
-                            abandoned={turn.abandoned ?? false}
-                            onPick={(text) => handleSubmit(text)}
-                            onAbandon={() => handleAbandonClarification(i)}
-                          />
-                        ) : turn.result.abstained ? (
-                          // Render the backend's own answer text rather than separate hardcoded copy:
-                          // it's the exact ABSTENTION_PHRASE contract ai-service guarantees
-                          // (app/agent/crag_loop.py) — duplicating that string here would just be one
-                          // more place for the two to drift out of sync, which already happened once.
-                          <p className="aa-abstained">{turn.result.answer}</p>
-                        ) : (
-                          <div className="aa-answer">
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                              {turn.result.answer}
-                            </ReactMarkdown>
-                          </div>
-                        )}
-                        {turn.result.feedbackReceipt && !turn.abandoned && !turn.result.needsClarification && (
-                          <AnswerFeedback receipt={turn.result.feedbackReceipt} />
-                        )}
-                        {turn.result.citations.length > 0 && (
-                          // <details> gives collapse/expand for free — no state, no JS, keyboard/
-                          // screen reader accessible by default — matching the "answer first, sources
-                          // on demand" pattern most modern chat UIs use over always-open citation dumps.
-                          <details className="aa-citations" onToggle={makeDetailsToggleHandler(i === conversation.length - 1)}>
-                            <summary className="aa-citations__summary">
-                              Sources ({turn.result.citations.length})
-                            </summary>
-                            <div className="aa-citations__list">
-                              {turn.result.citations.map((c, ci) => (
-                                <div className="aa-citation" key={`${c.issueKey}-${ci}`}>
-                                  <IssueKeyChip issueKey={c.issueKey} size="sm" />
-                                  <span className="aa-citation__snippet">{c.content}</span>
-                                </div>
-                              ))}
-                            </div>
-                          </details>
-                        )}
-                        {turn.result.stageTimings && (
-                          // Same collapse-for-free <details> pattern as Sources above — server-
-                          // measured wall-clock split, off by default so it doesn't clutter a normal
-                          // read of the answer, one click away when latency itself is the question.
-                          <details className="aa-citations" onToggle={makeDetailsToggleHandler(i === conversation.length - 1)}>
-                            <summary className="aa-citations__summary">Stage latency</summary>
-                            <div className="aa-citations__list">
-                              <span className="aa-citation__snippet">
-                                {/* Exactly 0 does not mean "instant" — it means the cache was never
-                                    consulted at all. ai-service initialises this to 0.0 and only
-                                    overwrites it inside the branch that actually performs a lookup,
-                                    and a real lookup (a Redis round trip, plus an embedding call
-                                    when the exact tier misses) cannot come back under 5µs. Printing
-                                    "0ms" for it reads as a very fast hit and is how a cache that was
-                                    silently switched off went unnoticed for months. */}
-                                cache lookup: {turn.result.stageTimings.cacheLookupMs === 0
-                                  ? 'not consulted'
-                                  : formatDuration(turn.result.stageTimings.cacheLookupMs)}
-                                {' · '}retrieval: {formatDuration(turn.result.stageTimings.retrievalMs)}
-                                {' · '}LLM calls: {formatDuration(turn.result.stageTimings.llmMs)}
-                                {' · '}total: {formatDuration(turn.result.stageTimings.totalMs)}
-                              </span>
-                            </div>
-                          </details>
-                        )}
-                        {turn.result.modelUsage && turn.result.modelUsage.length > 0 && (
-                          <details className="aa-citations" onToggle={makeDetailsToggleHandler(i === conversation.length - 1)}>
-                            <summary className="aa-citations__summary">
-                              AI usage
-                              {turn.result.routeTool
-                                ? ` · ${turn.result.routeSource ?? 'route'} → ${turn.result.routeTool}`
-                                : ''}
-                            </summary>
-                            <div className="aa-model-usage-list">
-                              {turn.result.modelUsage.map((usage) => (
-                                <AiUsageCard
-                                  key={`${usage.role}-${usage.provider}-${usage.model}`}
-                                  compact
-                                  title={USAGE_ROLE_TITLES[usage.role]}
-                                  description={`${usage.provider} · ${usage.model} · ${usage.deployment === 'local' ? 'Local' : 'Hosted API'}`}
-                                  inputTokens={usage.inputTokens}
-                                  outputTokens={usage.outputTokens}
-                                  cachedInputTokens={usage.cachedInputTokens}
-                                  estimatedCostUsd={usage.estimatedCostUsd}
-                                  pricingStatus={usage.pricingStatus}
-                                />
-                              ))}
-                            </div>
-                          </details>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+        {/* Scrollable message thread, ChatGPT-style — the composer below stays fixed while this
+            area grows and scrolls independently as the conversation gets longer. */}
+        <div className="aa-scroll">
+          {isEmpty && (
+            <div className="aa-empty">
+              <div className="aa-empty__icon" aria-hidden>✨</div>
+              <p className="aa-empty__title">{emptyTitle}</p>
+              <p className="aa-empty__hint">
+                Answers cite real issues and say when the AI does not know. Try one of these, or
+                type your own below.
+              </p>
+              <div className="aa-suggestions">
+                {suggestedPrompts.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="aa-suggestion"
+                    disabled={spaceIds.length === 0}
+                    onClick={() => handleSubmit(prompt)}
+                  >
+                    {prompt}
+                  </button>
                 ))}
               </div>
-            )}
+            </div>
+          )}
 
-            {/* The in-flight question + its loading indicator, rendered AFTER the completed thread
-                (not before it) so a new turn appears where a new turn belongs — right after the
-                last completed one, not stranded above the whole history. Previously this loading
-                block was rendered ahead of `.aa-thread` in JSX order, so it rendered above every
-                completed turn regardless of scroll position — confirmed live: asking a 3rd question
-                showed its "reviewing results…" indicator above turns 1 and 2, not below them, no
-                matter how far down the user had scrolled. */}
-            {loading && (
-              <div className="aa-result">
-                <div className="aa-turn-question__row">
-                  <p className="aa-turn-question">{pendingQuestion}</p>
-                </div>
-                <div className="aa-loading">
-                  <span className="aa-loading__dot" aria-hidden />
-                  <span className="aa-loading__dot" aria-hidden />
-                  <span className="aa-loading__dot" aria-hidden />
-                  {/* Live progress from the SSE stream (see askStream) once the first event arrives;
-                      falls back to a generic message for the brief gap before it does. */}
-                  <span>{stageLabel ? `${stageLabel}…` : 'Retrieving relevant data and reasoning through an answer…'}</span>
-                </div>
-                {/* The answer prose as it streams in (askStream's onToken), rendered as markdown as
-                    it grows so the reader never sees raw "**" / "- " mid-stream. react-markdown
-                    tolerates unclosed syntax — a trailing "**" shows literally until its partner
-                    arrives, then reflows. The completed turn below still replaces this wholesale the
-                    instant `result` lands (citations, and any verification rewrite).
-                    The tag + dashed rule + opacity below are the "still a draft" cue that lives ON
-                    the block itself, not just in the stage label above it — a fully-formatted
-                    markdown answer (bold, bullets, citations) reads as finished the moment it's done
-                    streaming, well before verification (which can rewrite it) actually completes, so
-                    the "verifying and finalizing…" line above can no longer be the only signal that
-                    what's on screen is provisional. Found live: a multi-second verification pause
-                    left a complete-looking, citation-bearing answer on screen with only a small,
-                    easy-to-miss label above it claiming otherwise. */}
-                {streamingText && (
-                  <div className="aa-answer aa-streaming-preview">
-                    <span className="aa-streaming-preview__tag">Draft · verifying</span>
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{streamingText}</ReactMarkdown>
+          {error && <p className="aa-error">{error}</p>}
+
+          {conversation.length > 0 && (
+            <div className="aa-thread">
+              {conversation.map((turn, i) => (
+                <div className="aa-result" key={i}>
+                  {turn.context && turn.context.issueKey !== conversation[i - 1]?.context?.issueKey && (
+                    <div className="aa-turn-context">
+                      <ContextChip context={turn.context} />
+                    </div>
+                  )}
+                  <div className="aa-turn-question__row">
+                    <p className="aa-turn-question">{turn.question}</p>
                   </div>
-                )}
+                  <div className="aa-turn-answer__row">
+                    <span className="aa-turn-answer__avatar" aria-hidden>✨</span>
+                    <div className="aa-turn-answer__body">
+                      {turn.result.cacheHit && (
+                        // Rendered only on a hit: an uncached answer is the normal case and gets
+                        // no badge, so this never becomes decoration people stop reading. The
+                        // elapsed time is part of the badge rather than a separate line because
+                        // the number IS the claim — "Cached" alone invites "cached from where,
+                        // and did it actually save anything?", which a single-digit millisecond
+                        // figure answers on sight.
+                        <div
+                          className="aa-cached"
+                          title={
+                            'Served from the semantic answer cache — no retrieval and no LLM call. '
+                            + 'Cached answers are scoped to these spaces and are discarded '
+                            + 'automatically when anything they could depend on is re-indexed. '
+                            + 'Expand "Stage latency" for the per-stage proof.'
+                          }
+                        >
+                          <span className="aa-cached__icon" aria-hidden>⚡</span>
+                          <span>Cached</span>
+                          {turn.result.stageTimings && (
+                            <span className="aa-cached__meta">
+                              · {formatDuration(turn.result.stageTimings.totalMs)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {turn.result.executionMode === 'multi' && (
+                        <div className="aa-mode-badge" title={turn.result.modeRouteReason}>
+                          Several search agents were used · one per space
+                        </div>
+                      )}
+                      {turn.result.executionMode === 'single'
+                        && turn.result.modeRouteSource !== undefined
+                        && ['rule', 'model', 'fallback'].includes(turn.result.modeRouteSource)
+                        && turn.result.modeRouteReason && (
+                        // Deep was on but one agent answered: say why, so the answer is never
+                        // mistaken for a deep one. Fast never reaches here (its source is "user").
+                        <div className="aa-mode-badge aa-mode-badge--note">
+                          Answered by one search agent: {turn.result.modeRouteReason}
+                        </div>
+                      )}
+                      {turn.result.historySummary && (
+                        <div className="aa-mode-badge aa-mode-badge--note">
+                          This chat is long, so its earlier questions were summarized. The
+                          latest answer is still read in full.
+                        </div>
+                      )}
+                      {turn.result.needsClarification ? (
+                        // Clarification picker: the choice is resent through the normal
+                        // handleSubmit as the next message. Only the latest turn is clickable.
+                        <ClarificationPrompt
+                          question={turn.result.answer}
+                          options={turn.result.clarificationOptions ?? []}
+                          interactive={i === conversation.length - 1 && !loading && !turn.abandoned}
+                          abandoned={turn.abandoned ?? false}
+                          onPick={(text) => handleSubmit(text)}
+                          onAbandon={() => handleAbandonClarification(i)}
+                        />
+                      ) : turn.result.abstained ? (
+                        // Render the backend's own answer text rather than separate hardcoded copy:
+                        // it's the exact ABSTENTION_PHRASE contract ai-service guarantees
+                        // (app/agent/crag_loop.py) — duplicating that string here would just be one
+                        // more place for the two to drift out of sync, which already happened once.
+                        <p className="aa-abstained">{turn.result.answer}</p>
+                      ) : (
+                        <div className="aa-answer">
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                            {turn.result.answer}
+                          </ReactMarkdown>
+                        </div>
+                      )}
+                      {turn.result.feedbackReceipt && !turn.abandoned && !turn.result.needsClarification && (
+                        <AnswerFeedback receipt={turn.result.feedbackReceipt} />
+                      )}
+                      {turn.result.citations.length > 0 && (
+                        // <details> gives collapse/expand for free — no state, no JS, keyboard/
+                        // screen reader accessible by default — matching the "answer first, sources
+                        // on demand" pattern most modern chat UIs use over always-open citation dumps.
+                        <details className="aa-citations" onToggle={makeDetailsToggleHandler(i === conversation.length - 1)}>
+                          <summary className="aa-citations__summary">
+                            Sources ({turn.result.citations.length})
+                          </summary>
+                          <div className="aa-citations__list">
+                            {turn.result.citations.map((c, ci) => (
+                              <div className="aa-citation" key={`${c.issueKey}-${ci}`}>
+                                <IssueKeyChip issueKey={c.issueKey} size="sm" />
+                                <span className="aa-citation__snippet">{c.content}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                      {turn.result.stageTimings && (
+                        // Same collapse-for-free <details> pattern as Sources above — server-
+                        // measured wall-clock split, off by default so it doesn't clutter a normal
+                        // read of the answer, one click away when latency itself is the question.
+                        <details className="aa-citations" onToggle={makeDetailsToggleHandler(i === conversation.length - 1)}>
+                          <summary className="aa-citations__summary">Stage latency</summary>
+                          <div className="aa-citations__list">
+                            <span className="aa-citation__snippet">
+                              {/* Exactly 0 does not mean "instant" — it means the cache was never
+                                  consulted at all. ai-service initialises this to 0.0 and only
+                                  overwrites it inside the branch that actually performs a lookup,
+                                  and a real lookup (a Redis round trip, plus an embedding call
+                                  when the exact tier misses) cannot come back under 5µs. Printing
+                                  "0ms" for it reads as a very fast hit and is how a cache that was
+                                  silently switched off went unnoticed for months. */}
+                              cache lookup: {turn.result.stageTimings.cacheLookupMs === 0
+                                ? 'not consulted'
+                                : formatDuration(turn.result.stageTimings.cacheLookupMs)}
+                              {' · '}retrieval: {formatDuration(turn.result.stageTimings.retrievalMs)}
+                              {' · '}LLM calls: {formatDuration(turn.result.stageTimings.llmMs)}
+                              {' · '}total: {formatDuration(turn.result.stageTimings.totalMs)}
+                            </span>
+                          </div>
+                        </details>
+                      )}
+                      {turn.result.modelUsage && turn.result.modelUsage.length > 0 && (
+                        <details className="aa-citations" onToggle={makeDetailsToggleHandler(i === conversation.length - 1)}>
+                          <summary className="aa-citations__summary">
+                            AI usage
+                            {turn.result.routeTool
+                              ? ` · ${turn.result.routeSource ?? 'route'} → ${turn.result.routeTool}`
+                              : ''}
+                          </summary>
+                          <div className="aa-model-usage-list">
+                            {turn.result.modelUsage.map((usage) => (
+                              <AiUsageCard
+                                key={`${usage.role}-${usage.provider}-${usage.model}`}
+                                compact
+                                title={USAGE_ROLE_TITLES[usage.role]}
+                                description={`${usage.provider} · ${usage.model} · ${usage.deployment === 'local' ? 'Local' : 'Hosted API'}`}
+                                inputTokens={usage.inputTokens}
+                                outputTokens={usage.outputTokens}
+                                cachedInputTokens={usage.cachedInputTokens}
+                                estimatedCostUsd={usage.estimatedCostUsd}
+                                pricingStatus={usage.pricingStatus}
+                              />
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* The in-flight question + its loading indicator, rendered AFTER the completed thread
+              (not before it) so a new turn appears where a new turn belongs — right after the
+              last completed one, not stranded above the whole history. Previously this loading
+              block was rendered ahead of `.aa-thread` in JSX order, so it rendered above every
+              completed turn regardless of scroll position — confirmed live: asking a 3rd question
+              showed its "reviewing results…" indicator above turns 1 and 2, not below them, no
+              matter how far down the user had scrolled. */}
+          {loading && (
+            <div className="aa-result">
+              <div className="aa-turn-question__row">
+                <p className="aa-turn-question">{pendingQuestion}</p>
               </div>
-            )}
+              <div className="aa-loading">
+                <span className="aa-loading__dot" aria-hidden />
+                <span className="aa-loading__dot" aria-hidden />
+                <span className="aa-loading__dot" aria-hidden />
+                {/* Live progress from the SSE stream (see askStream) once the first event arrives;
+                    falls back to a generic message for the brief gap before it does. */}
+                <span>{stageLabel ? `${stageLabel}…` : 'Retrieving relevant data and reasoning through an answer…'}</span>
+              </div>
+              {/* The answer prose as it streams in (askStream's onToken), rendered as markdown as
+                  it grows so the reader never sees raw "**" / "- " mid-stream. react-markdown
+                  tolerates unclosed syntax — a trailing "**" shows literally until its partner
+                  arrives, then reflows. The completed turn below still replaces this wholesale the
+                  instant `result` lands (citations, and any verification rewrite).
+                  The tag + dashed rule + opacity below are the "still a draft" cue that lives ON
+                  the block itself, not just in the stage label above it — a fully-formatted
+                  markdown answer (bold, bullets, citations) reads as finished the moment it's done
+                  streaming, well before verification (which can rewrite it) actually completes, so
+                  the "verifying and finalizing…" line above can no longer be the only signal that
+                  what's on screen is provisional. Found live: a multi-second verification pause
+                  left a complete-looking, citation-bearing answer on screen with only a small,
+                  easy-to-miss label above it claiming otherwise. */}
+              {streamingText && (
+                <div className="aa-answer aa-streaming-preview">
+                  <span className="aa-streaming-preview__tag">Draft · verifying</span>
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{streamingText}</ReactMarkdown>
+                </div>
+              )}
+            </div>
+          )}
 
-            <div ref={bottomRef} />
-          </div>
+          <div ref={bottomRef} />
+        </div>
 
-          {/* Composer pinned at the bottom of the panel, same placement as a modern LLM chat UI. */}
-          <div className="aa-composer">
-            {hasResult && !loading && (
-              <div className="aa-composer__actions">
+        {/* Composer pinned at the bottom of the panel, same placement as a modern LLM chat UI. */}
+        <div className="aa-composer">
+          {hasResult && !loading && (
+            <div className="aa-composer__actions">
+              <button
+                type="button"
+                className="aa-icon-btn"
+                onClick={handleClear}
+                title="Clear what you've typed below (keeps the conversation above)"
+              >
+                <svg className="aa-icon-btn__icon" viewBox="0 0 16 16" aria-hidden>
+                  <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.4" />
+                  <path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+                Clear
+              </button>
+              {conversation.length > 0 && (
                 <button
                   type="button"
                   className="aa-icon-btn"
-                  onClick={handleClear}
-                  title="Clear what you've typed below (keeps the conversation above)"
+                  onClick={handleNewChat}
+                  title="Start a fresh conversation — this thread's history won't be sent with your next question"
                 >
                   <svg className="aa-icon-btn__icon" viewBox="0 0 16 16" aria-hidden>
-                    <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.4" />
-                    <path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                    <path
+                      d="M8.5 3H3.75a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V7.25"
+                      fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"
+                    />
+                    <path
+                      d="M11.85 2.15a1.1 1.1 0 0 1 1.56 1.56L8.7 8.4 6.9 9l.6-1.8z"
+                      fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"
+                    />
                   </svg>
-                  Clear
+                  New chat
                 </button>
-                {conversation.length > 0 && (
-                  <button
-                    type="button"
-                    className="aa-icon-btn"
-                    onClick={handleNewChat}
-                    title="Start a fresh conversation — this thread's history won't be sent with your next question"
-                  >
-                    <svg className="aa-icon-btn__icon" viewBox="0 0 16 16" aria-hidden>
-                      <path
-                        d="M8.5 3H3.75a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V7.25"
-                        fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"
-                      />
-                      <path
-                        d="M11.85 2.15a1.1 1.1 0 0 1 1.56 1.56L8.7 8.4 6.9 9l.6-1.8z"
-                        fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"
-                      />
-                    </svg>
-                    New chat
-                  </button>
-                )}
-              </div>
-            )}
-            <div className="aa-query-row">
-              <input
-                className="aa-query-input"
-                placeholder="e.g. what's blocking the payment epic?"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleSubmit(); } }}
-                autoFocus
-              />
-              <button
-                type="button"
-                className="aa-send-btn"
-                onClick={() => handleSubmit()}
-                disabled={!query.trim() || loading || spaceIds.length === 0}
-                aria-label={loading ? 'Working…' : 'Ask'}
-                title={loading ? 'Working…' : 'Ask'}
-              >
-                {loading ? <span className="aa-spinner" aria-hidden /> : <span aria-hidden>↑</span>}
-              </button>
+              )}
             </div>
-            {spaceIds.length === 0 && <p className="aa-error">Select at least one space to search.</p>}
+          )}
+          <div className="aa-query-row">
+            <input
+              ref={inputRef}
+              className="aa-query-input"
+              placeholder={issueContext ? `Ask about ${issueContext.issueKey}…` : "e.g. what's blocking the payment epic?"}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleSubmit(); } }}
+            />
+            <button
+              type="button"
+              className="aa-send-btn"
+              onClick={() => handleSubmit()}
+              disabled={!query.trim() || loading || spaceIds.length === 0}
+              aria-label={loading ? 'Working…' : 'Ask'}
+              title={loading ? 'Working…' : 'Ask'}
+            >
+              {loading ? <span className="aa-spinner" aria-hidden /> : <span aria-hidden>↑</span>}
+            </button>
           </div>
+          {spaceIds.length === 0 && <p className="aa-error">Select at least one space to search.</p>}
         </div>
       </div>
-    </div>
+    </aside>
+    </>
   );
 }
