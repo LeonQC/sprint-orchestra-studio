@@ -42,8 +42,8 @@ needs `VITE_API_URL=https://api.<domain>`, and the backend allows the page's ori
 ## Deployment
 
 The page is served by AWS Amplify Hosting at `https://app.<domain>`. GitHub Actions runs ESLint, tests
-and the build on every push and PR (`ci.yml`), and deploys (`deploy.yml`): `master` by itself after
-CI passes, any other branch by hand with Run workflow. Setup and checks: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+and the build on every push and PR (`ci.yml`), and deploys (`deploy.yml`) only by hand: Run workflow, pick a
+branch. A push or merge never deploys. Setup and checks: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Layout
 

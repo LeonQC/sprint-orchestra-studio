@@ -5,8 +5,14 @@ calls the API at `https://api.<domain>`, which runs on EKS and is deployed from
 [sprint-orchestra-core](https://github.com/michael23fire/sprint-orchestra-core) (its `infra/README.md`).
 The two deploy separately: a push here never touches the backend, and the other way round.
 
-A merge to `master` builds and releases the site; nothing else does by itself. While fixing a bug,
-you can also deploy your own feature branch by hand, on purpose, and merge to `master` when it's done.
+**Deploys run from your own fork only.** Code goes to the shared repo through pull requests as
+usual; there, CI runs and `deploy` skips itself, because the shared repo has none of the variables
+below. The variables are set in your fork, and the AWS role trusts only your fork. After a pull
+request is merged, bring your fork's `master` up to date (your fork -> **Sync fork**), then deploy
+it from your fork.
+
+Nothing deploys by itself: a push or a merge to `master` only runs CI. You release the site by hand
+(Run workflow), from `master` or, while fixing a bug, from your own feature branch.
 
 The build runs in GitHub Actions, which uploads it to Amplify; Amplify only serves the files and isn't
 connected to this repo. That's what allows the optional hand-run deploy: when Amplify builds by
@@ -14,12 +20,11 @@ itself, `app.<domain>` can only ever show `master`.
 
 ```
 push / PR to any branch ──> ci.yml: lint (no warnings allowed) + tests + type check + build
-CI passed on master ──────> deploy.yml (by itself) ─┐
-Run workflow on any branch > deploy.yml (by hand) ──┴─> checks + build ──> Amplify ──> https://app.<domain>
+Run workflow on any branch > deploy.yml (by hand) ──> checks + build ──> Amplify ──> https://app.<domain>
 ```
 
 There is one site, so **the last deploy wins**: after deploying a feature branch by hand, that branch
-is live until the next deploy (normally your merge to `master`).
+is live until the next deploy (normally `master` again).
 
 Amplify is not torn down with the backend. When the backend is down, the page still loads, and API
 calls fail with "Cannot reach the server" until the next `up`.
@@ -62,7 +67,7 @@ repo deploys with are all created by core's **base stack** (`infra/base/frontend
 2. **Turn on Actions.** This repo is a fork, and forks start with Actions off: open the **Actions**
    tab -> "I understand my workflows, go ahead and enable them". Without this, neither CI nor
    deploy runs.
-3. **GitHub variables** (this repo -> Settings -> Secrets and variables -> Actions -> Variables):
+3. **GitHub variables** (your fork -> Settings -> Secrets and variables -> Actions -> Variables):
 
    | Name | Value | From |
    |---|---|---|
@@ -74,22 +79,19 @@ repo deploys with are all created by core's **base stack** (`infra/base/frontend
    No secrets: the job signs in to AWS with GitHub's OIDC token, so no AWS key is stored anywhere.
 4. **Tell the backend.** In core's GitHub variables, `FRONTEND_ORIGIN` must be the same
    `https://app.<domain>`. The backend's next deploy allows it for CORS.
-5. **First deploy.** The next merge to `master` deploys by itself. Only if `master` already has
-   everything and you don't want to wait for the next merge: Actions -> **deploy** -> Run workflow ->
-   `master`, once. (A merge from before steps 1-4 didn't deploy: with no variables set, `deploy`
-   skips.)
+5. **First deploy.** Once the backend is up: Actions -> **deploy** -> Run workflow -> `master`.
 
 ## Deploying
 
-**master:** merge (or push) to `master`. CI runs; when it passes, `deploy` runs by itself. About 2-3
-minutes later `https://app.<domain>` is the new version.
+**master:** merge to `master` and wait for CI to pass. Then Actions -> **deploy** -> Run workflow ->
+`master`. About 2-3 minutes later `https://app.<domain>` is the new version.
 
 **Your feature branch, only when you choose to** (to try a fix on the real site, or to show a branch in a demo). Pushing a feature branch never deploys it:
 
 1. Push the branch.
 2. Actions -> **deploy** -> Run workflow -> "Use workflow from": pick the branch -> Run workflow.
-3. When it's green, `https://app.<domain>` is that branch. Merge to `master` when it's done: that
-   deploys `master` again.
+3. When it's green, `https://app.<domain>` is that branch. Merge to `master` when it's done, and deploy
+   `master` again.
 
 The branch has to contain `.github/workflows/deploy.yml` (every branch made from `master` after this
 file was added does).
@@ -102,10 +104,10 @@ link (`/backlog`) returns 200.
 **Rollback:** open an earlier successful **deploy** run -> Re-run all jobs. A re-run uses that run's
 commit, so it puts the older version back.
 
-**Who can deploy:** only people with write access to this repo can push to `master` or click Run
-workflow; that's just you unless you add collaborators. On the AWS side, the role trusts only GitHub
-tokens from this repo (`repo:<owner>/sprint-orchestra-studio:...`), so a fork can't use it, and it can
-only upload to this one Amplify app.
+**Who can deploy:** only people with write access to your fork can click Run workflow; that's just
+you unless you add collaborators. On the AWS side, the role trusts only GitHub tokens from your fork
+(`repo:<owner>/sprint-orchestra-studio:...`, with `<owner>` = core's `github_owner`), so the shared
+repo or anyone else's fork can't use it, and it can only upload to this one Amplify app.
 
 ## Checking a deployment
 
