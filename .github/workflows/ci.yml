@@ -9,7 +9,7 @@ jobs:
   test-and-build:
     runs-on: ubuntu-latest
     steps:
-      - name: Get the code
+      - name: Download this commit's code from GitHub
         uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -18,16 +18,16 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Install packages
+      - name: Install the npm packages (package-lock.json)
         run: npm ci
       # Warnings fail too: the code has none, so a new one is visible in the PR, not buried in the log.
-      - name: Lint (warnings fail too)
+      - name: Check the code with ESLint (a single warning fails the run)
         run: npm run lint -- --max-warnings 0
-      - name: UI tests
+      - name: Run the frontend unit tests (tests/*.test.ts)
         run: npm run test:ui
       # `build` is `tsc -b && vite build`, so this is also the type check. The API address is a
       # placeholder: only Amplify's build needs the real one.
-      - name: Type check and build
+      - name: Check TypeScript types and build the website (only to check it builds)
         run: npm run build
         env:
           VITE_API_URL: https://api.example.com
