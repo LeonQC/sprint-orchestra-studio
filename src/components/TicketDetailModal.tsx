@@ -2605,7 +2605,6 @@ export function TicketDetailModal({
                   {[
                     { id: 'improve-description', icon: '✎', label: 'Improve description' },
                     { id: 'summarize-comments', icon: '☰', label: 'Summarize comments' },
-                    { id: 'suggest-children', icon: '⌥', label: 'Suggest child work items' },
                     { id: 'link-similar', icon: '⇄', label: 'Link similar work items' },
                   ].map((opt) => (
                     <button
@@ -2625,9 +2624,7 @@ export function TicketDetailModal({
                         }
                         if (opt.id === 'link-similar') {
                           setPrecedentOpen(true);
-                          return;
                         }
-                        alert(`AI: "${opt.label}" — coming soon. (Will call agentic AI backend.)`);
                       }}
                     >
                       <span className="ticket-detail__ai-menu__icon" aria-hidden>{opt.icon}</span>
