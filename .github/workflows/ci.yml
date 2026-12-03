@@ -1,7 +1,6 @@
 name: CI
 
-# Checks every push and PR. Deploying is deploy.yml: it runs after this passes on master, or by hand
-# for any branch.
+# Checks every push and PR. Deploying is deploy.yml, which only runs when started by hand.
 on:
   push:
   pull_request:
@@ -10,19 +9,25 @@ jobs:
   test-and-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Download this commit's code from GitHub
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - name: Install Node 22
+        uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - name: Install the npm packages (package-lock.json)
+        run: npm ci
       # Warnings fail too: the code has none, so a new one is visible in the PR, not buried in the log.
-      - run: npm run lint -- --max-warnings 0
-      - run: npm run test:ui
+      - name: Check the code with ESLint (a single warning fails the run)
+        run: npm run lint -- --max-warnings 0
+      - name: Run the frontend unit tests (tests/*.test.ts)
+        run: npm run test:ui
       # `build` is `tsc -b && vite build`, so this is also the type check. The API address is a
       # placeholder: only Amplify's build needs the real one.
-      - run: npm run build
+      - name: Check TypeScript types and build the website (only to check it builds)
+        run: npm run build
         env:
           VITE_API_URL: https://api.example.com
