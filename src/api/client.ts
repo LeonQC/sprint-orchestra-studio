@@ -5,6 +5,12 @@ const BASE_URL = import.meta.env.VITE_API_URL ?? '';
 
 const TOKEN_STORAGE_KEY = 'jira_auth_token';
 
+// A firewall (AWS WAF) block also lands here: its 403 has no CORS headers, so the browser hides it
+// and fetch() fails the same way as when the server is down.
+const CONNECT_ERROR_MESSAGE =
+  'Cannot reach the server, or a firewall blocked the request. If everything fails, check that the ' +
+  'backend is running; if only this request fails, try changing what you sent.';
+
 /**
  * fetch() rejects with an opaque TypeError ("Failed to fetch") when the server is
  * unreachable (dev server or a service down/restarting) — surface something actionable instead.
@@ -13,7 +19,7 @@ async function fetchOrConnectError(input: string, init: RequestInit): Promise<Re
   try {
     return await fetch(input, init);
   } catch {
-    throw new Error('Cannot reach the server — please check that the backend is running, then try again.');
+    throw new Error(CONNECT_ERROR_MESSAGE);
   }
 }
 
@@ -137,7 +143,7 @@ function postFormWithProgress<T>(
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(e.loaded, e.total);
     };
-    xhr.onerror = () => reject(new Error('Cannot reach the server — please check that the backend is running, then try again.'));
+    xhr.onerror = () => reject(new Error(CONNECT_ERROR_MESSAGE));
     xhr.onload = () => {
       if (xhr.status < 200 || xhr.status >= 300) {
         if (xhr.status === 401) handleUnauthorized(bearerSent);

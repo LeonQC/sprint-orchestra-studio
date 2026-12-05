@@ -124,6 +124,7 @@ The smoke test checks the page itself. By hand:
 | "Not authorized to perform sts:AssumeRoleWithWebIdentity" | `github_frontend_repo` / `github_owner` in core's base stack don't match this repo's URL exactly (case matters) |
 | Console: "blocked by CORS policy" | Core's `FRONTEND_ORIGIN` doesn't exactly match the page's address, or the backend wasn't redeployed since it changed |
 | "Cannot reach the server" on every action | The backend is down (`pause` or `down` in core), or `API_DOMAIN` is wrong. Check `https://api.<domain>/api/auth/config` |
+| "Cannot reach the server" on one request only, others work | The WAF in front of the API blocked it (403 without CORS headers, so the browser hides it). Check the WAF's sampled requests in the AWS console, or the ALB's `HTTPCode_ELB_4XX_Count` metric |
 | API calls go to `app.<domain>/api/...` | `API_DOMAIN` was empty when this build ran: set it, then deploy again |
 | 404 when reloading a page | The rewrite rule is missing: check the Amplify app's "Rewrites and redirects" (it comes from `infra/base/frontend.tf`) |
 | Smoke test: "is not serving this build" | The upload worked but the domain isn't ready yet (first time: wait for "Available"), or the Cloudflare `app` record is wrong |
