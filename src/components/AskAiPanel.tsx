@@ -198,14 +198,6 @@ export function AskAiPanel({ open, request, onClose }: AskAiPanelProps) {
   const [issueContext, setIssueContext] = useState<AskAiIssueContext | null>(request.context);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Every open() applies its own context: from an issue it narrows to that issue, from the top bar
-  // it goes back to whole spaces. The conversation itself is kept either way.
-  const [appliedRequestId, setAppliedRequestId] = useState(request.id);
-  if (request.id !== appliedRequestId) {
-    setAppliedRequestId(request.id);
-    setIssueContext(request.context);
-  }
-
   useEffect(() => {
     if (open) inputRef.current?.focus();
   }, [open, request]);
@@ -231,9 +223,31 @@ export function AskAiPanel({ open, request, onClose }: AskAiPanelProps) {
   // verification rewrite the preview wouldn't have). Empty except during a streaming answer.
   const [streamingText, setStreamingText] = useState('');
   // The running "ask" conversation — each entry is one question + its full answer. Follow-up
-  // questions resolve against this (see `history` below); "New chat" is the only thing that clears
-  // it, so an old topic's context never bleeds into an unrelated new one by accident.
+  // questions resolve against this (see `history` below); "New chat", or opening the panel about
+  // something else, clears it, so an old topic's context never bleeds into an unrelated new one.
   const [conversation, setConversation] = useState<ConversationTurn[]>([]);
+
+  // Goes up by one each time the chat starts over. An answer that was still streaming from the old
+  // chat checks it when it lands and is dropped, instead of showing up in the new chat.
+  const [chatId, setChatId] = useState(0);
+  const chatIdRef = useRef(0);
+  useEffect(() => {
+    chatIdRef.current = chatId;
+  }, [chatId]);
+
+  // Every open() applies its own context: from an issue it narrows to that issue, from the top bar
+  // it goes back to whole spaces. Opening about something else starts a fresh chat, so the old topic
+  // is not sent along as history; reopening about the same thing keeps the conversation.
+  const [appliedRequestId, setAppliedRequestId] = useState(request.id);
+  if (request.id !== appliedRequestId) {
+    setAppliedRequestId(request.id);
+    const newKey = request.context?.issueKey ?? null;
+    const currentKey = issueContext?.issueKey ?? null;
+    if (newKey !== currentKey) {
+      handleNewChat();
+    }
+    setIssueContext(request.context);
+  }
 
   // Derived, not separately stored state: the wire format ai-service expects (see ChatTurnDto) is
   // just each turn's question + final answer text, oldest first — recomputing it from `conversation`
@@ -316,6 +330,7 @@ export function AskAiPanel({ open, request, onClose }: AskAiPanelProps) {
     setStreamingText('');
     const context = issueContext;
     const askedAs = questionForContext(question, context);
+    const askedInChat = chatId;
     try {
       const result = await aiApi.askStream(
         askedAs, spaceIds, history, setStageLabel, lastTraceParent,
@@ -323,6 +338,9 @@ export function AskAiPanel({ open, request, onClose }: AskAiPanelProps) {
         effectiveMode,
         historySummary,
       );
+      if (chatIdRef.current !== askedInChat) {
+        return; // the chat started over while this answer was on its way
+      }
       setConversation((prev) => [...prev, { question, askedAs, context, result }]);
       setQuery('');
     } catch (err) {
@@ -357,6 +375,7 @@ export function AskAiPanel({ open, request, onClose }: AskAiPanelProps) {
     setConversation([]);
     setQuery('');
     setError(null);
+    setChatId((id) => id + 1);
   }
 
   const hasResult = conversation.length > 0 || error !== null;
